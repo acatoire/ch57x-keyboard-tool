@@ -108,6 +108,16 @@ pub fn last_path_file(dir: &Path) -> PathBuf {
     dir.join(".system")
 }
 
+/// An upload the page could not do itself (macOS keeps the HID interface of some pads):
+/// the app runs it again as `sudo ch57x-keyboard-tool --address … upload <file>`.
+pub struct SudoJob {
+    pub index: usize,
+    pub name: String,
+    pub address: (u8, u8),
+    /// The entry's mapping, written to a temporary file for the `upload` command.
+    pub mapping_path: PathBuf,
+}
+
 pub struct SystemPage {
     devel: DevelOptions,
     dir: PathBuf,
@@ -123,6 +133,9 @@ pub struct SystemPage {
     status: Line<'static>,
     /// Scan USB on `l` (off in unit tests, which give their own devices).
     scan: bool,
+    /// Entries whose last upload was refused for permissions: `S` retries them with sudo.
+    denied: Vec<usize>,
+    sudo_request: Option<Vec<SudoJob>>,
 }
 
 impl SystemPage {
@@ -146,6 +159,8 @@ impl SystemPage {
             assigning: None,
             status: Line::default(),
             scan: false,
+            denied: vec![],
+            sudo_request: None,
         };
         page.reload();
         // Offered again next time only if it opened: a mistyped path is not remembered.
@@ -261,6 +276,76 @@ impl SystemPage {
         }
         let text = format!("{uploaded} uploaded, {failed} failed, {missing} not plugged in.");
         self.status = if failed == 0 && uploaded > 0 { Line::from(format!("✓ {text}")).green() } else if failed > 0 { Line::from(format!("✗ {text}")).red() } else { Line::from(text) };
+        self.note_denied();
+    }
+
+    /// Finds the uploads refused for permissions, and offers `S` for them.
+    fn note_denied(&mut self) {
+        self.denied = (0..self.results.len())
+            .filter(|&i| matches!(&self.results[i], Some(Err(err)) if err.contains("Access denied")))
+            .collect();
+        if !self.denied.is_empty() {
+            let mut spans = self.status.spans.clone();
+            spans.push(Span::raw(format!("  S retries {} with sudo (asks your password).", self.denied.len())).yellow());
+            self.status = Line::from(spans);
+        }
+    }
+
+    fn request_sudo(&mut self) {
+        let Some(file) = &self.file else { return };
+        let mut jobs = vec![];
+        for &index in &self.denied {
+            let Some(device) = self.device_for(file, index) else { continue };
+            let entry = &file.keyboards[index];
+            let mapping_path = std::env::temp_dir().join(format!("ch57x-sudo-{}-{index}.yaml", std::process::id()));
+            if let Err(err) = entry.mapping.save(&mapping_path) {
+                self.results[index] = Some(Err(format!("not retried with sudo: {err:#}")));
+                continue;
+            }
+            jobs.push(SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path });
+        }
+        if !jobs.is_empty() {
+            self.sudo_request = Some(jobs);
+        }
+    }
+
+    /// The jobs `S` asked for, for the app to run outside the screen (sudo needs the terminal).
+    pub fn take_sudo_request(&mut self) -> Option<Vec<SudoJob>> {
+        self.sudo_request.take()
+    }
+
+    /// The outcome of each sudo upload: shown on its entry, and recorded like a normal upload.
+    pub fn sudo_finished(&mut self, outcomes: Vec<(SudoJob, Result<(), String>)>) {
+        let (mut uploaded, mut failed) = (0, 0);
+        for (job, outcome) in outcomes {
+            let _ = std::fs::remove_file(&job.mapping_path);
+            let at = format!("{}:{}", job.address.0, job.address.1);
+            self.results[job.index] = Some(match outcome {
+                Ok(()) => {
+                    uploaded += 1;
+                    let device = self.devices.iter().find(|d| (d.bus, d.address) == job.address).cloned();
+                    let mapping = self.file.as_ref().map(|f| f.keyboards[job.index].mapping.clone());
+                    let recorded = match (device, mapping) {
+                        (Some(device), Some(mapping)) => {
+                            let record = uploaded_record(&self.dir, &device);
+                            std::fs::create_dir_all(record.parent().unwrap_or(&self.dir)).map_err(anyhow::Error::from).and_then(|()| mapping.save(&record))
+                        }
+                        _ => Err(anyhow::anyhow!("keyboard no longer listed")),
+                    };
+                    match recorded {
+                        Ok(()) => Ok(format!("uploaded with sudo to {at}")),
+                        Err(err) => Ok(format!("uploaded with sudo to {at}, not recorded: {err:#}")),
+                    }
+                }
+                Err(err) => {
+                    failed += 1;
+                    Err(format!("sudo upload to {at} failed: {err}"))
+                }
+            });
+        }
+        self.denied.clear();
+        let text = format!("With sudo: {uploaded} uploaded, {failed} failed.");
+        self.status = if failed == 0 { Line::from(format!("✓ {text}")).green() } else { Line::from(format!("✗ {text}")).red() };
     }
 
     fn start_assign(&mut self) {
@@ -322,6 +407,7 @@ impl SystemPage {
             KeyCode::Up | KeyCode::Char('k') => self.entries.select_previous(),
             KeyCode::Down | KeyCode::Char('j') => self.entries.select_next(),
             KeyCode::Char('u') => self.upload_all(),
+            KeyCode::Char('S') if !self.denied.is_empty() => self.request_sudo(),
             KeyCode::Char('a') => self.start_assign(),
             KeyCode::Char('l') => self.rescan(),
             _ => {}
@@ -412,12 +498,15 @@ impl SystemPage {
         frame.render_stateful_widget(others, bottom, &mut pick);
 
         frame.render_widget(Paragraph::new(self.status.clone()).wrap(Wrap { trim: false }), status);
-        let keys: &[(&str, &str)] = if picking {
-            &[("↑↓", "keyboard"), ("Enter", "assign"), ("Esc", "cancel")]
+        let mut keys: Vec<(&str, &str)> = if picking {
+            vec![("↑↓", "keyboard"), ("Enter", "assign"), ("Esc", "cancel")]
         } else {
-            &[("↑↓", "select"), ("u", "upload all"), ("a", "assign a keyboard"), ("l", "rescan + reload"), ("Esc", "back")]
+            vec![("↑↓", "select"), ("u", "upload all"), ("a", "assign a keyboard"), ("l", "rescan + reload"), ("Esc", "back")]
         };
-        frame.render_widget(help_line(keys), footer);
+        if !picking && !self.denied.is_empty() {
+            keys.insert(2, ("S", "retry with sudo"));
+        }
+        frame.render_widget(help_line(&keys), footer);
     }
 }
 
@@ -538,6 +627,31 @@ keyboards:
         assert!(text.contains("upload to 1:251 failed"), "{text}");
         assert!(!text.contains("1:252 failed"), "{text}");
         assert!(text.contains("0 uploaded, 2 failed, 1 not plugged in."), "{text}");
+    }
+
+    #[test]
+    fn a_permission_refusal_is_retried_with_sudo_and_recorded() {
+        let (mut page, dir) = setup("sudo", vec![pad(250, "1-1.2"), pad(251, "1-1.4")]);
+        page.results[0] = Some(Err("upload to 1:250 failed: claim interface: Access denied (insufficient permissions)".into()));
+        page.results[1] = Some(Err("upload to 1:251 failed: no endpoint".into()));
+        page.note_denied();
+        let text = screen(&mut page);
+        assert!(text.contains("S retries 1 with sudo"), "{text}");
+        page.handle_key(key(KeyCode::Char('S')));
+        let jobs = page.take_sudo_request().expect("S asks the app for sudo");
+        // Red if every failure is retried: only the refused one needs sudo.
+        assert_eq!(jobs.len(), 1);
+        assert_eq!((jobs[0].index, jobs[0].address), (0, (1, 250)));
+        let written = std::fs::read_to_string(&jobs[0].mapping_path).unwrap();
+        assert!(written.contains("\"d\""), "the entry's mapping goes to the upload command: {written}");
+        let path = jobs[0].mapping_path.clone();
+
+        page.sudo_finished(jobs.into_iter().map(|j| (j, Ok(()))).collect());
+        let text = screen(&mut page);
+        assert!(text.contains("uploaded with sudo to 1:250"), "{text}");
+        assert!(!path.exists(), "the temporary mapping is removed");
+        assert!(uploaded_record(&dir, &pad(250, "1-1.2")).exists(), "recorded like a normal upload");
+        assert!(page.take_sudo_request().is_none() && page.denied.is_empty());
     }
 
     #[test]

@@ -45,6 +45,29 @@ pub fn run(devel: &DevelOptions, command: &TuiCommand) -> Result<()> {
     Ok(())
 }
 
+/// Leaves the screen, runs each upload as `sudo <this tool> --address … upload <file>` in
+/// the terminal (sudo asks for the password there), then comes back to the screen.
+fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> Result<Vec<(system::SudoJob, Result<(), String>)>> {
+    ratatui::restore();
+    println!("\nThese uploads need sudo. sudo asks for your password (nothing shows as you type).\n");
+    let exe = std::env::current_exe()?;
+    let mut outcomes = vec![];
+    for job in jobs {
+        let address = format!("{}:{}", job.address.0, job.address.1);
+        println!("→ {} at {address}", job.name);
+        let status = std::process::Command::new("sudo").arg(&exe).arg("--address").arg(&address).arg("upload").arg(&job.mapping_path).status();
+        let outcome = match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("sudo upload ended with {status}")),
+            Err(err) => Err(format!("could not run sudo: {err}")),
+        };
+        outcomes.push((job, outcome));
+    }
+    *terminal = ratatui::init();
+    ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::terminal::Clear(ratatui::crossterm::terminal::ClearType::All))?;
+    Ok(outcomes)
+}
+
 /// Starts the binary again with the same arguments, so a fresh `cargo build` is picked
 /// up without leaving the terminal.
 fn restart() -> Result<()> {
@@ -180,7 +203,15 @@ impl App {
         while !self.quit {
             terminal.draw(|frame| self.draw(frame))?;
             match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    self.handle_key(key);
+                    if let Page::System(page) = &mut self.page
+                        && let Some(jobs) = page.take_sudo_request()
+                    {
+                        let outcomes = run_with_sudo(terminal, jobs)?;
+                        page.sudo_finished(outcomes);
+                    }
+                }
                 Event::Mouse(mouse) => {
                     if let Page::Editor(editor) = &mut self.page {
                         editor.handle_mouse(mouse);

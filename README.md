@@ -205,6 +205,9 @@ You may also get list of supported key names using:
 The 3 keys + knob keyboard (`1189:8890`) uploads without `sudo`. The 1-key keyboard
 `514c:8850` (`ch57x-3`) is programmed through a HID interface that macOS holds: without
 `sudo` its upload fails with `claim interface: Access denied (insufficient permissions)`.
+On the System page of the `tui`, `S` then retries the refused uploads with `sudo` without
+leaving the tool: the screen gives way to the terminal, sudo asks for your password, and the
+page comes back with the result.
 
 ### Permissions on Linux
 
@@ -251,7 +254,9 @@ Backlight additionally supports *white*.
 
 The LED effects are fixed in the firmware: the command only sends the mode number (one byte).
 Seen on our pads: `1` lights a random colour on each key press then fades, `2` is an always-on
-rainbow chaser, `3` to `5` turn the LED off. Other numbers are not known to do anything.
+rainbow chaser, `3` to `5` turn the LED off. The LED page of the `tui` can send any value from
+0 to 255 ("Search modes": each Enter sends the number, then moves to the next), to look for
+effects behind untried numbers.
 
 ```sh
 ./ch57x-keyboard-tool led 1
