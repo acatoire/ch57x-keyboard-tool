@@ -177,7 +177,131 @@ pub fn check_action(text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }
-    text.parse::<Macro>().map(|_| ()).map_err(|e| e.to_string())
+    if text.parse::<Macro>().is_ok() {
+        return Ok(());
+    }
+    Err(match key_name_for(text) {
+        Some(name) => format!("`{text}` is not a key name: the key is `{name}`"),
+        None => format!("`{text}` is not a key or action name (names: Home › 3 Show keys)"),
+    })
+}
+
+/// Key name for what people naturally type: a symbol (`-`, `+`, `=`), optionally
+/// after modifiers (`ctrl-+`), or a common short name (`esc`, `del`).
+/// Names are QWERTY key positions: on AZERTY, `minus` types `)`.
+pub fn key_name_for(text: &str) -> Option<String> {
+    let text = text.trim();
+    let symbol = |s: &str| -> Option<&'static str> {
+        Some(match s {
+            "-" => "minus",
+            "_" => "shift-minus",
+            "=" => "equal",
+            "+" => "shift-equal",
+            "[" => "leftbracket",
+            "]" => "rightbracket",
+            "\\" => "backslash",
+            ";" => "semicolon",
+            "'" => "quote",
+            "`" => "grave",
+            "," => "comma",
+            "." => "dot",
+            "/" => "slash",
+            "?" => "shift-slash",
+            "!" => "shift-1",
+            " " | "spacebar" => "space",
+            "esc" => "escape",
+            "del" => "delete",
+            "return" => "enter",
+            "pgup" => "pageup",
+            "pgdn" | "pgdown" => "pagedown",
+            "vol+" | "volume+" => "volumeup",
+            "vol-" | "volume-" => "volumedown",
+            _ => return None,
+        })
+    };
+    let lower = text.to_ascii_lowercase();
+    let name = match symbol(&lower) {
+        Some(name) => name.to_string(),
+        None => {
+            // `ctrl-+`: modifiers, then a symbol after the last separator.
+            let (mods, last) = if let Some(prefix) = lower.strip_suffix("--") {
+                (prefix.to_string(), "-")
+            } else {
+                let (mods, last) = lower.rsplit_once('-')?;
+                (mods.to_string(), last)
+            };
+            if mods.is_empty() {
+                return None;
+            }
+            format!("{mods}-{}", symbol(last)?)
+        }
+    };
+    name.parse::<Macro>().is_ok().then_some(name)
+}
+
+impl EditableConfig {
+    /// Replaces symbols typed as is (`+`, `-`) by their key names, in every cell.
+    /// Returns what was changed, as (typed, key name).
+    pub fn convert_symbols(&mut self) -> Vec<(String, String)> {
+        let mut changed = vec![];
+        for layer in &mut self.layers {
+            for row in 0..layer.grid_rows() {
+                for col in 0..layer.grid_row_len(row) {
+                    let Some(text) = layer.cell(row, col).map(str::to_string) else { continue };
+                    if check_action(&text).is_ok() {
+                        continue;
+                    }
+                    if let Some(name) = key_name_for(&text) {
+                        layer.set_cell(row, col, Some(name.clone()));
+                        changed.push((text, name));
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Cells (layer, row, col) whose action differs from `other`, the mapping last
+    /// sent to the pad. A cell missing on one side counts as empty there, so a change of
+    /// layout or of layer count shows up as the cells it adds or drops.
+    pub fn diff_cells(&self, other: &EditableConfig) -> Vec<(usize, usize, usize)> {
+        let mut out = vec![];
+        let empty = EditableLayer { buttons: vec![], knobs: vec![] };
+        for l in 0..self.layers.len().max(other.layers.len()) {
+            let a = self.layers.get(l).unwrap_or(&empty);
+            let b = other.layers.get(l).unwrap_or(&empty);
+            for row in 0..a.grid_rows().max(b.grid_rows()) {
+                let len = |layer: &EditableLayer| if row < layer.grid_rows() { layer.grid_row_len(row) } else { 0 };
+                for col in 0..len(a).max(len(b)) {
+                    let in_a = if col < len(a) { a.cell(row, col) } else { None };
+                    let in_b = if col < len(b) { b.cell(row, col) } else { None };
+                    if in_a != in_b {
+                        out.push((l, row, col));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// First action that does not parse, as "Layer 1 · knob 1 ccw: `+` is not...".
+    pub fn first_invalid(&self) -> Option<String> {
+        for (l, layer) in self.layers.iter().enumerate() {
+            for row in 0..layer.grid_rows() {
+                for col in 0..layer.grid_row_len(row) {
+                    if let Some(Err(err)) = layer.cell(row, col).map(check_action) {
+                        let place = if row < layer.buttons.len() {
+                            format!("button row {} col {}", row + 1, col + 1)
+                        } else {
+                            format!("knob {} {}", row - layer.buttons.len() + 1, KNOB_PARTS.get(col).unwrap_or(&"?"))
+                        };
+                        return Some(format!("Layer {} · {place}: {err}", l + 1));
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 fn quote(value: Option<&str>) -> String {
@@ -255,6 +379,54 @@ layers:
         let mut config = EditableConfig::parse(SAMPLE).unwrap();
         config.layers[0].set_cell(0, 0, Some("notakey".into()));
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn suggests_key_names_for_symbols() {
+        assert_eq!(key_name_for("+").as_deref(), Some("shift-equal"));
+        assert_eq!(key_name_for("-").as_deref(), Some("minus"));
+        assert_eq!(key_name_for("ctrl-+").as_deref(), Some("ctrl-shift-equal"));
+        assert_eq!(key_name_for("cmd--").as_deref(), Some("cmd-minus"));
+        assert_eq!(key_name_for("ESC").as_deref(), Some("escape"));
+        assert_eq!(key_name_for("-g"), None);
+        assert_eq!(key_name_for("b"), None, "already a key name: nothing to suggest");
+        assert!(check_action("+").unwrap_err().contains("shift-equal"));
+    }
+
+    #[test]
+    fn converts_symbols_in_a_loaded_file() {
+        let mut config = EditableConfig::new(None, 1, 3, 1, 1);
+        config.layers[0].set_cell(1, 0, Some("+".into()));
+        config.layers[0].set_cell(1, 2, Some("-".into()));
+        config.layers[0].set_cell(0, 0, Some("-g".into()));
+        let changed = config.convert_symbols();
+        assert_eq!(changed, vec![("+".to_string(), "shift-equal".to_string()), ("-".to_string(), "minus".to_string())]);
+        assert_eq!(config.layers[0].knobs[0].cw.as_deref(), Some("minus"));
+        assert_eq!(config.layers[0].cell(0, 0), Some("-g"), "no guess for what has no key name");
+    }
+
+    #[test]
+    fn lists_the_cells_that_differ_from_what_was_uploaded() {
+        let mut uploaded = EditableConfig::new(None, 1, 3, 1, 1);
+        uploaded.layers[0].set_cell(0, 0, Some("a".into()));
+        let mut current = uploaded.clone();
+        assert!(current.diff_cells(&uploaded).is_empty());
+        current.layers[0].set_cell(0, 2, Some("c".into()));
+        current.layers[0].set_cell(1, 1, Some("mute".into()));
+        assert_eq!(current.diff_cells(&uploaded), vec![(0, 0, 2), (0, 1, 1)]);
+        // An added layer counts by its filled cells only.
+        let mut more = uploaded.clone();
+        more.layers.push(EditableLayer { buttons: vec![vec![Some("x".into()), None, None]], knobs: vec![] });
+        assert_eq!(more.diff_cells(&uploaded), vec![(1, 0, 0)]);
+    }
+
+    #[test]
+    fn names_the_first_invalid_cell() {
+        let mut config = EditableConfig::new(None, 1, 3, 1, 1);
+        assert_eq!(config.first_invalid(), None);
+        config.layers[0].set_cell(1, 0, Some("+".into()));
+        let message = config.first_invalid().unwrap();
+        assert!(message.starts_with("Layer 1 · knob 1 ccw: `+`"), "{message}");
     }
 
     #[test]

@@ -8,6 +8,8 @@
   connect / enumeration-failure / over-current counters
 - `list` is short by default (one line per keyboard and hub port); `--advanced` gives
   every detail
+- `tui`: LED page with the modes of each model explained; the editor compares the open
+  mapping with the last upload to that keyboard, and turns `+` / `-` into key names
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)

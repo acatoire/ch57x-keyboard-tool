@@ -6,6 +6,7 @@
 
 mod editor;
 mod keytest;
+mod led;
 mod mapping;
 
 use std::path::{Path, PathBuf};
@@ -65,7 +66,7 @@ const MENU: &[(&str, &str)] = &[
     ("Show keys", "Key, modifier, media and mouse names"),
     ("Validate a config file", "Check a mapping file, no keyboard needed"),
     ("Upload a config file", "Write a mapping file to a keyboard"),
-    ("LED mode", "LED backlight (model-specific arguments)"),
+    ("LED mode", "Pick a keyboard and an explained LED mode"),
     ("Quit", "Leave the interface"),
 ];
 
@@ -75,7 +76,6 @@ const ACCENT: Color = Color::Cyan;
 enum PromptAction {
     Validate,
     Upload,
-    Led,
 }
 
 struct Prompt {
@@ -88,9 +88,11 @@ struct Prompt {
 enum Page {
     Home,
     Editor(Box<editor::Editor>),
+    Led(Box<led::LedPage>),
 }
 
-/// Result of "List keyboards": two tabs, each in a simple or an advanced view.
+/// Result of "List keyboards". Simple view: keyboards, then hubs below, on one page.
+/// Advanced view: two tabs, keyboards and hubs, since each takes a lot of room.
 struct Scan {
     devices: Vec<crate::list::ListedDevice>,
     hubs: Vec<crate::hubs::ListedHub>,
@@ -101,6 +103,12 @@ struct Scan {
 
 impl Scan {
     fn text(&self) -> String {
+        if !self.advanced {
+            let mut out = crate::list::keyboards_text(&self.devices, false);
+            out += "\n── USB hubs ──\n\n";
+            out += &crate::hubs::hubs_text(&self.hubs, false);
+            return out;
+        }
         match self.tab {
             0 => crate::list::keyboards_text(&self.devices, self.advanced),
             _ => crate::hubs::hubs_text(&self.hubs, self.advanced),
@@ -163,11 +171,20 @@ impl App {
             return;
         }
 
-        if let Page::Editor(editor) = &mut self.page {
-            if editor.handle_key(key) == editor::Outcome::Back {
-                self.page = Page::Home;
+        match &mut self.page {
+            Page::Editor(editor) => {
+                if editor.handle_key(key) == editor::Outcome::Back {
+                    self.page = Page::Home;
+                }
+                return;
             }
-            return;
+            Page::Led(page) => {
+                if page.handle_key(key) == editor::Outcome::Back {
+                    self.page = Page::Home;
+                }
+                return;
+            }
+            Page::Home => {}
         }
 
         if self.prompt.is_some() {
@@ -181,7 +198,9 @@ impl App {
                 self.restart = true;
                 self.quit = true;
             }
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab if self.scan.is_some() => {
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab
+                if self.scan.as_ref().is_some_and(|s| s.advanced) =>
+            {
                 let scan = self.scan.as_mut().unwrap();
                 scan.tab = 1 - scan.tab;
                 self.scroll = 0;
@@ -246,7 +265,7 @@ impl App {
                 "Upload a config file",
                 format!("Path of the mapping file, then optionally <bus>:<address> (see List keyboards). {}", yaml_files_hint(&self.dir)),
             ),
-            5 => self.ask(PromptAction::Led, "LED mode", "Arguments after `led`, e.g. `1` for 1189:8890, `1 backlight red` for 8840/8842.".to_string()),
+            5 => self.page = Page::Led(Box::new(led::LedPage::new(self.devel.clone()))),
             _ => self.quit = true,
         }
     }
@@ -271,15 +290,10 @@ impl App {
                     .map(|()| format!("{}: config is valid 👌", path.display()))
             }
             PromptAction::Upload => self.upload_from_prompt(input),
-            PromptAction::Led => {
-                let args = input.split_whitespace().map(str::to_string).collect();
-                crate::set_led(&self.devel, None, args).map(|()| "LED mode sent.".to_string())
-            }
         };
         let title = match action {
             PromptAction::Validate => "Validate",
             PromptAction::Upload => "Upload",
-            PromptAction::Led => "LED mode",
         };
         self.show(title, result.unwrap_or_else(|err| format!("Error: {err:#}")));
     }
@@ -302,9 +316,10 @@ impl App {
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame) {
-        if let Page::Editor(editor) = &mut self.page {
-            editor.draw(frame);
-            return;
+        match &mut self.page {
+            Page::Editor(editor) => return editor.draw(frame),
+            Page::Led(page) => return page.draw(frame),
+            Page::Home => {}
         }
 
         let [header, body, footer] =
@@ -334,13 +349,20 @@ impl App {
                     let span = Span::raw(format!(" {name} "));
                     if scan.tab == i { span.fg(Color::Black).bg(ACCENT).bold() } else { span.dark_gray() }
                 };
-                let title = Line::from(vec![
-                    Span::raw(" "),
-                    tab(0, format!("Keyboards ({})", scan.devices.len())),
-                    Span::raw(" "),
-                    tab(1, format!("Hubs ({})", scan.hubs.len())),
-                    Span::raw(format!("  {} view ", if scan.advanced { "advanced" } else { "simple" })).dark_gray(),
-                ]);
+                let title = if scan.advanced {
+                    Line::from(vec![
+                        Span::raw(" "),
+                        tab(0, format!("Keyboards ({})", scan.devices.len())),
+                        Span::raw(" "),
+                        tab(1, format!("Hubs ({})", scan.hubs.len())),
+                        Span::raw("  advanced view ").dark_gray(),
+                    ])
+                } else {
+                    Line::from(vec![
+                        Span::raw(format!(" Keyboards ({}) · Hubs ({}) ", scan.devices.len(), scan.hubs.len())),
+                        Span::raw(" simple view ").dark_gray(),
+                    ])
+                };
                 (title, scan.text())
             }
             None => (Line::from(format!(" {} ", self.output_title)), self.output.clone()),
@@ -351,8 +373,10 @@ impl App {
             .scroll((self.scroll, 0));
         frame.render_widget(output, right);
 
-        let keys: &[(&str, &str)] = if self.scan.is_some() {
-            &[("↑↓", "select"), ("Enter", "run"), ("←→", "keyboards/hubs"), ("a", "simple/advanced"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
+        let keys: &[(&str, &str)] = if self.scan.as_ref().is_some_and(|s| s.advanced) {
+            &[("↑↓", "select"), ("Enter", "run"), ("←→", "keyboards/hubs"), ("a", "simple view"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
+        } else if self.scan.is_some() {
+            &[("↑↓", "select"), ("Enter", "run"), ("a", "advanced view"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
         } else {
             &[("↑↓", "select"), ("Enter", "run"), ("1-7", "run directly"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
         };
@@ -504,13 +528,19 @@ mod tests {
     }
 
     #[test]
-    fn list_has_keyboard_and_hub_tabs_in_two_views() {
+    fn list_shows_hubs_below_in_simple_view_and_in_a_tab_in_advanced() {
         let mut app = App::new(DevelOptions::default(), PathBuf::from("."));
         app.scan = Some(Scan { devices: vec![], hubs: vec![], tab: 0, advanced: false });
         let text = screen(&mut app);
-        assert!(text.contains("Keyboards (0)") && text.contains("Hubs (0)") && text.contains("simple view"), "{text}");
+        assert!(text.contains("simple view"), "{text}");
+        assert!(text.contains("No ch57x keyboard") && text.contains("No USB hub"), "both on one page: {text}");
+        // ←→ do nothing in the simple view: there is no tab.
         app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.scan.as_ref().unwrap().tab, 0);
         app.handle_key(key(KeyCode::Char('a')));
+        let text = screen(&mut app);
+        assert!(text.contains("advanced view") && text.contains("No ch57x keyboard") && !text.contains("No USB hub"), "{text}");
+        app.handle_key(key(KeyCode::Right));
         let scan = app.scan.as_ref().unwrap();
         assert_eq!((scan.tab, scan.advanced), (1, true));
         assert!(screen(&mut app).contains("No USB hub"));

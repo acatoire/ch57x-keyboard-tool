@@ -133,17 +133,25 @@ problem. `--json` prints the same as JSON (`{"keyboards": [...], "hubs": [...]}`
 A terminal interface over the other commands, for macOS, Linux and Windows:
 
 * **Home** lists every command (list keyboards, show keys, validate, upload, LED mode)
-  and runs it in place, with its output on the right. "List keyboards" shows two tabs,
-  Keyboards and Hubs (`←` `→`), each in a simple or an advanced view (`a`).
+  and runs it in place, with its output on the right. "List keyboards" shows the
+  keyboards with the hubs below them; `a` switches to the advanced view, where
+  Keyboards and Hubs get a tab each (`←` `→`).
 * **Edit keyboard configs** lists the detected keyboards and opens the mapping file of
   the selected one: buttons and knob actions in a grid, one layer at a time. Each
   action is checked as you type; `s` saves (and validates), `u` saves and uploads to
   that keyboard only, `n` creates a new mapping, `o` opens another file (e.g. one
-  shared by identical pads), `+` / `-` add or remove a layer.
+  shared by identical pads), `+` / `-` add or remove a layer. A symbol typed as is
+  (`+`, `-`) becomes its key name (`shift-equal`, `minus`), also in files opened.
+* A pad cannot be read back, so each upload is recorded in `--dir/.uploaded/`, per
+  keyboard. Opening a keyboard compares its mapping with that record: same, or which
+  cells differ (in yellow, with what the keyboard holds under the selected cell).
 * `t` opens a test area: press the pad's keys and turn its knob, and the interface shows
   what arrived and lights up the cell that sent it. Media keys (volume, play) never
   reach a terminal, and letters arrive as the OS layout types them (AZERTY swaps `q`/`a`).
 * With unsaved changes, `Esc` asks first: `s` saves, `Esc` again leaves without saving.
+* **LED mode** lists the keyboards and the LED modes of the selected one, each with
+  what it turns on, its colour and layer where the model has them, and the `led`
+  command it sends. `Enter` applies it to that keyboard only.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 
 Each keyboard gets its own file in `--dir` (default: the current folder), named after

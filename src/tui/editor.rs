@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
 use super::keytest;
-use super::mapping::{EditableConfig, KNOB_PARTS, check_action};
+use super::mapping::{EditableConfig, KNOB_PARTS, check_action, key_name_for};
 use super::{ACCENT, Feedback, draw_prompt, help_line, title_line};
 use crate::list::ListedDevice;
 use crate::options::DevelOptions;
@@ -50,6 +50,15 @@ struct Doc {
     row: usize,
     col: usize,
     dirty: bool,
+    /// What this tool last uploaded to the selected keyboard, and how long ago. The pad
+    /// cannot be read back (its protocol only writes), so this record is the only way to
+    /// know what it holds.
+    on_pad: Option<OnPad>,
+}
+
+struct OnPad {
+    config: EditableConfig,
+    age: String,
 }
 
 pub struct Editor {
@@ -139,6 +148,20 @@ impl Editor {
         self.dir.join(format!("{model}-{place}.yaml"))
     }
 
+    /// `<dir>/.uploaded/<default file name>`: kept per keyboard, not per mapping file,
+    /// since two pads can share one file.
+    fn uploaded_path(&self, device: &ListedDevice) -> PathBuf {
+        let name = self.default_path(device).file_name().map(|n| n.to_owned()).unwrap_or_default();
+        self.dir.join(".uploaded").join(name)
+    }
+
+    fn read_on_pad(&self) -> Option<OnPad> {
+        let path = self.uploaded_path(self.selected_device()?);
+        let config = EditableConfig::load(&path).ok()?;
+        let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().map_or_else(String::new, ago);
+        Some(OnPad { config, age })
+    }
+
     fn open_default(&mut self) {
         if let Some(device) = self.selected_device() {
             let path = self.default_path(device);
@@ -147,10 +170,18 @@ impl Editor {
     }
 
     fn open(&mut self, path: PathBuf) {
+        let mut converted = false;
         let config = if path.exists() {
             match EditableConfig::load(&path) {
-                Ok(config) => {
-                    self.info(format!("Loaded {}.", path.display()));
+                Ok(mut config) => {
+                    let changed = config.convert_symbols();
+                    if changed.is_empty() {
+                        self.info(format!("Loaded {}.", path.display()));
+                    } else {
+                        let list = changed.iter().map(|(from, to)| format!("`{from}` → `{to}`")).collect::<Vec<_>>().join(", ");
+                        self.info(format!("Loaded, and changed {list} (key names). s to save."));
+                    }
+                    converted = !changed.is_empty();
                     Some(config)
                 }
                 Err(err) => {
@@ -162,7 +193,8 @@ impl Editor {
             self.info(format!("No mapping yet at {}: press n to create one, o to open another file.", path.display()));
             None
         };
-        self.doc = Some(Doc { path, config, layer: 0, row: 0, col: 0, dirty: false });
+        let on_pad = self.read_on_pad();
+        self.doc = Some(Doc { path, config, layer: 0, row: 0, col: 0, dirty: converted, on_pad });
     }
 
     fn info(&mut self, text: String) {
@@ -427,11 +459,16 @@ impl Editor {
             InputKind::Cell => {
                 let Some(doc) = &mut self.doc else { return };
                 let Some(config) = &mut doc.config else { return };
-                config.layers[doc.layer].set_cell(doc.row, doc.col, Some(input.text.clone()));
+                // A symbol typed as is (`+`, `-`) is stored under its key name.
+                let typed = input.text.trim().to_string();
+                let converted = check_action(&typed).is_err().then(|| key_name_for(&typed)).flatten();
+                let value = converted.clone().unwrap_or(typed.clone());
+                config.layers[doc.layer].set_cell(doc.row, doc.col, Some(value.clone()));
                 doc.dirty = true;
-                match check_action(&input.text) {
-                    Ok(()) => self.info("Changed. s to save, u to save and upload.".to_string()),
-                    Err(err) => self.error(format!("Kept, but not a valid action: {err}")),
+                match (converted, check_action(&value)) {
+                    (Some(name), _) => self.info(format!("`{typed}` stored as `{name}` (key names are QWERTY positions). s to save.")),
+                    (None, Ok(())) => self.info("Changed. s to save, u to save and upload.".to_string()),
+                    (None, Err(err)) => self.error(format!("Kept, but {err}")),
                 }
             }
             InputKind::OpenPath => {
@@ -469,6 +506,10 @@ impl Editor {
         }
         doc.dirty = false;
         let path = doc.path.display().to_string();
+        if let Some(problem) = config.first_invalid() {
+            self.error(format!("Saved {path}, but {problem}"));
+            return;
+        }
         match config.validate() {
             Ok(()) => self.ok(format!("Saved {path}. Config is valid.")),
             Err(err) => self.error(format!("Saved {path}, but it is not valid: {err:#}")),
@@ -487,13 +528,28 @@ impl Editor {
         }
         self.save();
         let config = self.doc.as_ref().and_then(|d| d.config.as_ref()).unwrap();
+        if let Some(problem) = config.first_invalid() {
+            self.error(format!("Not uploaded: {problem}"));
+            return;
+        }
+        let sent = config.clone();
+        let record = self.uploaded_path(device_of(&self.devices, address));
         let result = config.validate().and_then(|()| config.to_config()).and_then(|config| {
             let mut devel = self.devel.clone();
             devel.address = Some(address);
             crate::upload(&devel, config)
         });
         match result {
-            Ok(model) => self.ok(format!("Uploaded to the {model} keyboard at {}:{} 🎉 Try its keys.", address.0, address.1)),
+            Ok(model) => {
+                let kept = std::fs::create_dir_all(record.parent().unwrap_or(&self.dir)).map_err(anyhow::Error::from).and_then(|()| sent.save(&record));
+                if let Some(doc) = &mut self.doc {
+                    doc.on_pad = Some(OnPad { config: sent, age: "just now".to_string() });
+                }
+                match kept {
+                    Ok(()) => self.ok(format!("Uploaded to the {model} keyboard at {}:{} 🎉 Try its keys (t).", address.0, address.1)),
+                    Err(err) => self.error(format!("Uploaded, but could not record it for later comparison: {err:#}")),
+                }
+            }
             Err(err) => self.error(format!("Upload failed: {err:#}")),
         }
     }
@@ -535,10 +591,11 @@ impl Editor {
                         "{}\nExamples: b, ctrl-c, alt-tab,f4 (sequence), volumeup, click, wheel(-1).\nLeave empty for no action. Every name: Home › 3 Show keys.",
                         self.cell_name()
                     ),
-                    match check_action(&input.text) {
-                        Ok(()) if input.text.trim().is_empty() => Feedback::Ok("no action".to_string()),
-                        Ok(()) => Feedback::Ok("valid action".to_string()),
-                        Err(err) => Feedback::Error(err),
+                    match (check_action(&input.text), key_name_for(&input.text)) {
+                        (Ok(()), _) if input.text.trim().is_empty() => Feedback::Ok("no action".to_string()),
+                        (Ok(()), _) => Feedback::Ok("valid action".to_string()),
+                        (Err(_), Some(name)) => Feedback::Ok(format!("Enter stores it as `{name}`")),
+                        (Err(err), None) => Feedback::Error(err),
                     },
                 ),
                 InputKind::OpenPath => ("Open mapping file", format!("Path of a mapping file, relative to {}.", self.dir.display()), Feedback::None),
@@ -609,8 +666,11 @@ impl Editor {
                 Span::raw(format!("   {}×{} buttons, {} knob(s)", config.rows, config.columns, config.knobs)).dark_gray(),
             ]),
             layer_tabs(config.layers.len(), doc.layer),
+            on_pad_line(config, doc.on_pad.as_ref()),
             Line::default(),
         ];
+        let diff: Vec<(usize, usize, usize)> = doc.on_pad.as_ref().map(|p| config.diff_cells(&p.config)).unwrap_or_default();
+        let changed = |row: usize, col: usize| diff.contains(&(doc.layer, row, col));
 
         for row in 0..layer.grid_rows() {
             let label = if row < layer.buttons.len() {
@@ -622,7 +682,7 @@ impl Editor {
             for col in 0..layer.grid_row_len(row) {
                 let selected = self.test.is_none() && self.focus == Focus::Grid && row == doc.row && col == doc.col;
                 let hit = self.test.as_ref().and_then(|log| log.first()).is_some_and(|e| e.cells.contains(&(row, col)));
-                spans.push(cell_span(layer.cell(row, col), selected, hit));
+                spans.push(cell_span(layer.cell(row, col), selected, hit, changed(row, col)));
                 spans.push(Span::raw(" "));
             }
             if row == layer.buttons.len().saturating_sub(1) && !layer.knobs.is_empty() {
@@ -644,6 +704,12 @@ impl Editor {
             lines.push(Line::from(vec![Span::raw(self.cell_name()).bold(), Span::raw(": "), Span::raw(value.unwrap_or("(none)").to_string())]));
             if let Some(Err(err)) = value.map(check_action) {
                 lines.push(Line::from(format!("✗ {err}")).red());
+            }
+            if let Some(on_pad) = doc.on_pad.as_ref().filter(|_| changed(doc.row, doc.col)) {
+                let was = on_pad.config.layers.get(doc.layer).and_then(|l| {
+                    (doc.row < l.grid_rows() && doc.col < l.grid_row_len(doc.row)).then(|| l.cell(doc.row, doc.col)).flatten()
+                });
+                lines.push(Line::from(format!("On the keyboard: {}", was.unwrap_or("(none)"))).yellow());
             }
         }
 
@@ -710,7 +776,22 @@ impl Editor {
     }
 }
 
-fn cell_span(value: Option<&str>, selected: bool, hit: bool) -> Span<'static> {
+fn device_of(devices: &[ListedDevice], address: (u8, u8)) -> &ListedDevice {
+    devices.iter().find(|d| (d.bus, d.address) == address).expect("the selected device")
+}
+
+/// "5 min ago", "3 h ago", "2 days ago".
+fn ago(time: std::time::SystemTime) -> String {
+    let secs = time.elapsed().map_or(0, |d| d.as_secs());
+    match secs {
+        0..60 => "just now".to_string(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
+fn cell_span(value: Option<&str>, selected: bool, hit: bool, changed: bool) -> Span<'static> {
     let text = match value {
         None => "·".to_string(),
         Some(v) if v.chars().count() > CELL_WIDTH - 2 => format!("{}…", v.chars().take(CELL_WIDTH - 3).collect::<String>()),
@@ -721,6 +802,9 @@ fn cell_span(value: Option<&str>, selected: bool, hit: bool) -> Span<'static> {
         Some(v) if check_action(v).is_err() => Style::new().fg(Color::Red),
         Some(_) => Style::new(),
     };
+    if changed {
+        style = style.fg(Color::Yellow).underlined();
+    }
     if selected {
         style = style.fg(Color::Black).bg(ACCENT).bold();
     }
@@ -728,6 +812,28 @@ fn cell_span(value: Option<&str>, selected: bool, hit: bool) -> Span<'static> {
         style = style.fg(Color::Black).bg(Color::Green).bold();
     }
     Span::styled(format!("[{text:^width$}]", width = CELL_WIDTH - 2), style)
+}
+
+/// What the keyboard holds compared with the mapping on screen.
+fn on_pad_line(config: &EditableConfig, on_pad: Option<&OnPad>) -> Line<'static> {
+    let Some(on_pad) = on_pad else {
+        return Line::from("Keyboard: not uploaded from this tool yet, so its content is unknown (a pad cannot be read back).").dark_gray();
+    };
+    let diff = config.diff_cells(&on_pad.config);
+    let orientation = config.orientation != on_pad.config.orientation;
+    if diff.is_empty() && !orientation {
+        return Line::from(format!("Keyboard: same as this mapping (uploaded {}).", on_pad.age)).green();
+    }
+    let mut what = vec![];
+    if !diff.is_empty() {
+        let layers: std::collections::BTreeSet<usize> = diff.iter().map(|&(l, _, _)| l + 1).collect();
+        let layers = layers.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(", ");
+        what.push(format!("{} cell(s) differ, in yellow (layer {layers})", diff.len()));
+    }
+    if orientation {
+        what.push(format!("orientation was {}", on_pad.config.orientation));
+    }
+    Line::from(format!("Keyboard: {} since the upload {}. u to upload.", what.join("; "), on_pad.age)).yellow()
 }
 
 fn layer_tabs(count: usize, current: usize) -> Line<'static> {
@@ -880,6 +986,37 @@ mod tests {
     }
 
     #[test]
+    fn compares_the_mapping_with_the_last_upload_to_that_keyboard() {
+        let dir = temp_dir("on-pad");
+        let mut uploaded = EditableConfig::new(Some("ch57x-2".into()), 1, 3, 1, 1);
+        uploaded.layers[0].set_cell(0, 0, Some("a".into()));
+        uploaded.layers[0].set_cell(0, 1, Some("b".into()));
+        let mut current = uploaded.clone();
+        current.layers[0].set_cell(0, 1, Some("x".into()));
+        current.save(&dir.join("ch57x-2-port1-1.3.yaml")).unwrap();
+
+        // Never uploaded: unknown.
+        let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
+        assert!(screen(&mut editor).contains("not uploaded from this tool yet"));
+
+        // Red if the record is ignored: the line would still say unknown.
+        std::fs::create_dir_all(dir.join(".uploaded")).unwrap();
+        uploaded.save(&dir.join(".uploaded/ch57x-2-port1-1.3.yaml")).unwrap();
+        let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
+        let text = screen(&mut editor);
+        assert!(text.contains("1 cell(s) differ, in yellow (layer 1)"), "{text}");
+        editor.handle_key(key(KeyCode::Tab));
+        editor.handle_key(key(KeyCode::Right));
+        assert!(screen(&mut editor).contains("On the keyboard: b"));
+
+        // Same content: says so.
+        current.save(&dir.join(".uploaded/ch57x-2-port1-1.3.yaml")).unwrap();
+        let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
+        assert!(screen(&mut editor).contains("Keyboard: same as this mapping"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn esc_twice_leaves_without_saving() {
         let dir = temp_dir("discard");
         let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
@@ -903,7 +1040,24 @@ mod tests {
         assert!(screen(&mut editor).contains('✗'), "the prompt shows the error while typing");
         editor.handle_key(key(KeyCode::Enter));
         editor.handle_key(key(KeyCode::Char('s')));
-        assert!(screen(&mut editor).contains("not valid"));
+        let status: String = editor.status.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(status.contains("Layer 1 · button row 1 col 1: `notakey`"), "{status}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_typed_symbol_is_stored_under_its_key_name() {
+        let dir = temp_dir("symbol");
+        let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
+        editor.handle_key(key(KeyCode::Char('n')));
+        editor.handle_key(key(KeyCode::Enter));
+        editor.handle_key(key(KeyCode::Down));
+        editor.handle_key(key(KeyCode::Enter));
+        typed(&mut editor, "+");
+        assert!(screen(&mut editor).contains("Enter stores it as `shift-equal`"));
+        editor.handle_key(key(KeyCode::Enter));
+        let layer = &editor.doc.as_ref().unwrap().config.as_ref().unwrap().layers[0];
+        assert_eq!(layer.knobs[0].ccw.as_deref(), Some("shift-equal"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
