@@ -3,12 +3,14 @@
 //! Home page: every command, run in place, output on the right.
 //! Editor page: the mapping of each detected keyboard, edited cell by cell,
 //! saved and uploaded to that keyboard.
+//! System page: one file for several keyboards, all uploaded at once.
 
 mod editor;
 mod keytest;
 mod layout;
 mod led;
 mod mapping;
+mod system;
 
 use std::path::{Path, PathBuf};
 
@@ -68,6 +70,7 @@ const MENU: &[(&str, &str)] = &[
     ("Validate a config file", "Check a mapping file, no keyboard needed"),
     ("Upload a config file", "Write a mapping file to a keyboard"),
     ("LED mode", "Pick a keyboard and an explained LED mode"),
+    ("Program a system", "One file for several keyboards, upload them all"),
     ("Quit", "Leave the interface"),
 ];
 
@@ -77,6 +80,7 @@ const ACCENT: Color = Color::Cyan;
 enum PromptAction {
     Validate,
     Upload,
+    System,
 }
 
 struct Prompt {
@@ -90,6 +94,7 @@ enum Page {
     Home,
     Editor(Box<editor::Editor>),
     Led(Box<led::LedPage>),
+    System(Box<system::SystemPage>),
 }
 
 /// Result of "List keyboards". Simple view: keyboards, then hubs below, on one page.
@@ -185,6 +190,12 @@ impl App {
                 }
                 return;
             }
+            Page::System(page) => {
+                if page.handle_key(key) == editor::Outcome::Back {
+                    self.page = Page::Home;
+                }
+                return;
+            }
             Page::Home => {}
         }
 
@@ -267,6 +278,17 @@ impl App {
                 format!("Path of the mapping file, then optionally <bus>:<address> (see List keyboards). {}", yaml_files_hint(&self.dir)),
             ),
             5 => self.page = Page::Led(Box::new(led::LedPage::new(self.devel.clone()))),
+            6 => {
+                let last = std::fs::read_to_string(system::last_path_file(&self.dir)).unwrap_or_default();
+                self.ask(
+                    PromptAction::System,
+                    "Program a system",
+                    format!("Path of the system file (a `keyboards:` list, see example-system.yaml). {}", system_files_hint(&self.dir)),
+                );
+                if let Some(prompt) = &mut self.prompt {
+                    prompt.input = last.trim().to_string();
+                }
+            }
             _ => self.quit = true,
         }
     }
@@ -283,6 +305,11 @@ impl App {
     }
 
     fn run_prompt(&mut self, action: PromptAction, input: &str) {
+        if let PromptAction::System = action {
+            let path = self.resolve(input);
+            self.page = Page::System(Box::new(system::SystemPage::new(self.devel.clone(), self.dir.clone(), path)));
+            return;
+        }
         let result = match action {
             PromptAction::Validate => {
                 let path = self.resolve(input);
@@ -291,10 +318,12 @@ impl App {
                     .map(|()| format!("{}: config is valid 👌", path.display()))
             }
             PromptAction::Upload => self.upload_from_prompt(input),
+            PromptAction::System => unreachable!("opens its page above"),
         };
         let title = match action {
             PromptAction::Validate => "Validate",
             PromptAction::Upload => "Upload",
+            PromptAction::System => "System",
         };
         self.show(title, result.unwrap_or_else(|err| format!("Error: {err:#}")));
     }
@@ -320,6 +349,7 @@ impl App {
         match &mut self.page {
             Page::Editor(editor) => return editor.draw(frame),
             Page::Led(page) => return page.draw(frame),
+            Page::System(page) => return page.draw(frame),
             Page::Home => {}
         }
 
@@ -379,7 +409,7 @@ impl App {
         } else if self.scan.is_some() {
             &[("↑↓", "select"), ("Enter", "run"), ("a", "advanced view"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
         } else {
-            &[("↑↓", "select"), ("Enter", "run"), ("1-7", "run directly"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
+            &[("↑↓", "select"), ("Enter", "run"), ("1-8", "run directly"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
         };
         frame.render_widget(help_line(keys), footer);
 
@@ -396,6 +426,20 @@ fn load_config_file(path: &Path) -> Result<Config> {
 
 fn parse_address(text: &str) -> Result<(u8, u8)> {
     crate::parse::from_str(crate::parse::address, text).map_err(|e| anyhow!("bad address {text:?}, expected <bus>:<address>: {e:?}"))
+}
+
+/// The YAML files of `dir` that hold a `keyboards:` list.
+fn system_files_hint(dir: &Path) -> String {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.lines().any(|l| l.starts_with("keyboards:"))))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".yaml") || name.ends_with(".yml"))
+        .collect();
+    files.sort();
+    if files.is_empty() { format!("No system file in {} yet.", dir.display()) } else { format!("In {}: {}", dir.display(), files.join(", ")) }
 }
 
 fn yaml_files_hint(dir: &Path) -> String {

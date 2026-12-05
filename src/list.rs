@@ -13,7 +13,7 @@ use crate::options::ListCommand;
 
 const STRING_TIMEOUT: Duration = Duration::from_millis(200);
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct ListedDevice {
     pub bus: u8,
     pub address: u8,
@@ -32,7 +32,7 @@ pub struct ListedDevice {
     pub interfaces: Vec<ListedInterface>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct ListedModel {
     pub model: String,
     pub endpoint: String,
@@ -40,7 +40,7 @@ pub struct ListedModel {
     pub interface: Option<u8>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct ListedInterface {
     pub number: u8,
     pub alternate_setting: u8,
@@ -50,7 +50,7 @@ pub struct ListedInterface {
     pub endpoints: Vec<ListedEndpoint>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct ListedEndpoint {
     pub address: String,
     pub direction: &'static str,

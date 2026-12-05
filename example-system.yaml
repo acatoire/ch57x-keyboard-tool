@@ -1,0 +1,95 @@
+# One system file for the physical controller (Phase 1: 5 mini keyboards and a next-turn button on one hub).
+# Example: the 5-player controller of Studio Mythic (one mini keyboard per player).
+# Knob right = life +1, knob left = life -1, key 1 = end of turn, key 2 = to define.
+# Key 3 and knob press are spare: F13 / F14 until an empty key is proven on the pads.
+# The mono-button types Enter: next turn, for whoever is playing.
+# A pad with no serial number is found by its USB port; `port` is filled by the tool's assign action.
+name: Physical controller, 5 players + next-turn button
+keyboards:
+  - name: Player 1
+    port: "1-1.3"
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["d", "e", "f13"]
+          knobs:
+            - ccw: "c"
+              press: "f14"
+              cw: "b"
+  - name: Player 2
+    port: "1-1.4"
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["h", "i", "f13"]
+          knobs:
+            - ccw: "g"
+              press: "f14"
+              cw: "f"
+  - name: Player 3
+    port: null   # not plugged yet
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["l", "n", "f13"]
+          knobs:
+            - ccw: "k"
+              press: "f14"
+              cw: "j"
+  - name: Player 4
+    port: null   # not plugged yet
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["r", "s", "f13"]
+          knobs:
+            - ccw: "p"
+              press: "f14"
+              cw: "o"
+  - name: Player 5
+    port: null   # not plugged yet
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["v", "x", "f13"]
+          knobs:
+            - ccw: "u"
+              press: "f14"
+              cw: "t"
+  - name: Next turn
+    serial: "EB60121120051103"
+    mapping:
+      model: ch57x-3
+      orientation: normal
+      rows: 1
+      columns: 1
+      knobs: 0
+      layers:
+        - buttons:
+            - ["enter"]
+          knobs: []

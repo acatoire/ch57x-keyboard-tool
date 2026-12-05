@@ -12,6 +12,8 @@
   mapping with the last upload to that keyboard, and turns `+` / `-` into the keypad keys `numpadplus` / `numpadminus`
 - `tui`: keyboard layout selector (QWERTY / AZERTY, PC / Mac): typed characters are
   stored as the keys that type them, and cells show what they type
+- `tui`: system page: one file for several keyboards (name, port or serial, mapping),
+  every plugged one uploaded at once, unclaimed pads assigned from the page
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)

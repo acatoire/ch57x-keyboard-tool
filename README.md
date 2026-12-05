@@ -159,6 +159,16 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
 * **LED mode** lists the keyboards and the LED modes of the selected one, each with
   what it turns on, its colour and layer where the model has them, and the `led`
   command it sends. `Enter` applies it to that keyboard only.
+* **Program a system** opens one file that describes several keyboards (see
+  [`example-system.yaml`](example-system.yaml)): a `name` per keyboard, where it is
+  plugged (`port`, or `serial` for pads that report one) and its `mapping`, in the same
+  format as a mapping file. The page lists each keyboard, plugged in or not and whether
+  it matches its last upload; `u` uploads every plugged keyboard of the file in turn
+  (one failure does not stop the others), and plugged keyboards the file does not
+  describe are listed apart and never uploaded. `a` gives the selected keyboard the
+  port of a plugged, unclaimed pad and saves the file (its leading comments are kept).
+  To tell two identical pads apart, unplug one and press `l`. The last file opened is
+  remembered in `--dir/.system`.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 
 Each keyboard gets its own file in `--dir` (default: the current folder), named after
@@ -189,6 +199,12 @@ You may also get list of supported key names using:
 ```sh
 ./ch57x-keyboard-tool upload your-config.yaml
 ```
+
+### Permissions on macOS
+
+The 3 keys + knob keyboard (`1189:8890`) uploads without `sudo`. The 1-key keyboard
+`514c:8850` (`ch57x-3`) is programmed through a HID interface that macOS holds: without
+`sudo` its upload fails with `claim interface: Access denied (insufficient permissions)`.
 
 ### Permissions on Linux
 

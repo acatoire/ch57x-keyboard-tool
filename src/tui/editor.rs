@@ -143,20 +143,11 @@ impl Editor {
     /// `<model>-<port path>.yaml` in `--dir`: the port path is the only stable id of
     /// keyboards without a serial number.
     fn default_path(&self, device: &ListedDevice) -> PathBuf {
-        let model = device.models.first().map_or("keyboard", |m| m.model.as_str());
-        let place = match (&device.serial_number, &device.port_path) {
-            (Some(serial), _) => serial.clone(),
-            (None, Some(port)) => format!("port{port}"),
-            (None, None) => format!("bus{}-addr{}", device.bus, device.address),
-        };
-        self.dir.join(format!("{model}-{place}.yaml"))
+        self.dir.join(device_file_name(device))
     }
 
-    /// `<dir>/.uploaded/<default file name>`: kept per keyboard, not per mapping file,
-    /// since two pads can share one file.
     fn uploaded_path(&self, device: &ListedDevice) -> PathBuf {
-        let name = self.default_path(device).file_name().map(|n| n.to_owned()).unwrap_or_default();
-        self.dir.join(".uploaded").join(name)
+        uploaded_record(&self.dir, device)
     }
 
     fn read_on_pad(&self) -> Option<OnPad> {
@@ -549,19 +540,13 @@ impl Editor {
             return;
         }
         let sent = config.clone();
-        let record = self.uploaded_path(device_of(&self.devices, address));
-        let result = config.validate().and_then(|()| config.to_config()).and_then(|config| {
-            let mut devel = self.devel.clone();
-            devel.address = Some(address);
-            crate::upload(&devel, config)
-        });
-        match result {
-            Ok(model) => {
-                let kept = std::fs::create_dir_all(record.parent().unwrap_or(&self.dir)).map_err(anyhow::Error::from).and_then(|()| sent.save(&record));
+        let device = device_of(&self.devices, address);
+        match upload_mapping(&self.devel, &self.dir, device, &sent) {
+            Ok(Uploaded { model, recorded }) => {
                 if let Some(doc) = &mut self.doc {
                     doc.on_pad = Some(OnPad { config: sent, age: "just now".to_string() });
                 }
-                match kept {
+                match recorded {
                     Ok(()) => self.ok(format!("Saved {path} and uploaded it to the {model} keyboard at {}:{} 🎉 Try its keys (t).", address.0, address.1)),
                     Err(err) => self.error(format!("Uploaded, but could not record it for later comparison: {err:#}")),
                 }
@@ -806,12 +791,47 @@ impl Editor {
     }
 }
 
+/// `<model>-<serial or port path>.yaml`: the port path is the only stable id of
+/// keyboards without a serial number.
+pub fn device_file_name(device: &ListedDevice) -> String {
+    let model = device.models.first().map_or("keyboard", |m| m.model.as_str());
+    let place = match (&device.serial_number, &device.port_path) {
+        (Some(serial), _) => serial.clone(),
+        (None, Some(port)) => format!("port{port}"),
+        (None, None) => format!("bus{}-addr{}", device.bus, device.address),
+    };
+    format!("{model}-{place}.yaml")
+}
+
+/// `<dir>/.uploaded/<device file name>`: what this tool last uploaded to that keyboard,
+/// kept per keyboard (not per mapping file) since the pad cannot be read back.
+pub fn uploaded_record(dir: &Path, device: &ListedDevice) -> PathBuf {
+    dir.join(".uploaded").join(device_file_name(device))
+}
+
+pub struct Uploaded {
+    pub model: String,
+    /// Whether the upload could be recorded in `.uploaded/` for later comparison.
+    pub recorded: Result<()>,
+}
+
+/// Validates `config`, uploads it to `device` (by USB address), then records it.
+pub fn upload_mapping(devel: &DevelOptions, dir: &Path, device: &ListedDevice, config: &EditableConfig) -> Result<Uploaded> {
+    config.validate()?;
+    let mut devel = devel.clone();
+    devel.address = Some((device.bus, device.address));
+    let model = crate::upload(&devel, config.to_config()?)?;
+    let record = uploaded_record(dir, device);
+    let recorded = std::fs::create_dir_all(record.parent().unwrap_or(dir)).map_err(anyhow::Error::from).and_then(|()| config.save(&record));
+    Ok(Uploaded { model: model.to_string(), recorded })
+}
+
 fn device_of(devices: &[ListedDevice], address: (u8, u8)) -> &ListedDevice {
     devices.iter().find(|d| (d.bus, d.address) == address).expect("the selected device")
 }
 
 /// "5 min ago", "3 h ago", "2 days ago".
-fn ago(time: std::time::SystemTime) -> String {
+pub fn ago(time: std::time::SystemTime) -> String {
     let secs = time.elapsed().map_or(0, |d| d.as_secs());
     match secs {
         0..60 => "just now".to_string(),
