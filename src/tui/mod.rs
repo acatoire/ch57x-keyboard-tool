@@ -90,6 +90,24 @@ struct Prompt {
     input: String,
 }
 
+/// "Program a system": the system files found, then "Enter a path…" last.
+struct SystemPicker {
+    files: Vec<PathBuf>,
+    list: ListState,
+}
+
+impl SystemPicker {
+    fn new(files: Vec<PathBuf>, last: Option<&Path>) -> Self {
+        let selected = last.and_then(|last| files.iter().position(|f| f == last)).unwrap_or(0);
+        Self { files, list: ListState::default().with_selected(Some(selected)) }
+    }
+
+    /// The file under the cursor; `None` on "Enter a path…".
+    fn selected(&self) -> Option<&PathBuf> {
+        self.list.selected().and_then(|i| self.files.get(i))
+    }
+}
+
 enum Page {
     Home,
     Editor(Box<editor::Editor>),
@@ -131,6 +149,9 @@ pub(crate) struct App {
     scroll: u16,
     scan: Option<Scan>,
     prompt: Option<Prompt>,
+    picker: Option<SystemPicker>,
+    /// Where the tool's own example system files are (`example-system.yaml`, `samples/`).
+    examples: PathBuf,
     page: Page,
     quit: bool,
     restart: bool,
@@ -147,6 +168,8 @@ impl App {
             scroll: 0,
             scan: None,
             prompt: None,
+            picker: None,
+            examples: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             page: Page::Home,
             quit: false,
             restart: false,
@@ -203,6 +226,10 @@ impl App {
             self.handle_prompt_key(key);
             return;
         }
+        if self.picker.is_some() {
+            self.handle_picker_key(key);
+            return;
+        }
 
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
@@ -254,6 +281,57 @@ impl App {
         }
     }
 
+    fn handle_picker_key(&mut self, key: KeyEvent) {
+        let Some(picker) = &mut self.picker else { return };
+        let count = picker.files.len() + 1;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.picker = None,
+            KeyCode::Up | KeyCode::Char('k') => picker.list.select_previous(),
+            KeyCode::Down | KeyCode::Char('j') => picker.list.select_next(),
+            KeyCode::Char('p') => picker.list.select(Some(count - 1)),
+            KeyCode::Char(c @ '1'..='9') if (c as usize - '1' as usize) < count => {
+                picker.list.select(Some(c as usize - '1' as usize));
+                self.open_picked();
+            }
+            KeyCode::Enter => self.open_picked(),
+            _ => {}
+        }
+    }
+
+    /// Opens the file under the picker's cursor, or asks for a path on the last line.
+    fn open_picked(&mut self) {
+        let Some(picker) = self.picker.take() else { return };
+        match picker.selected() {
+            Some(path) => self.open_system(path.clone()),
+            None => {
+                self.ask(
+                    PromptAction::System,
+                    "Program a system",
+                    format!("Path of the system file (a `keyboards:` list). Relative paths start from {}.", self.dir.display()),
+                );
+                let last = std::fs::read_to_string(system::last_path_file(&self.dir)).unwrap_or_default();
+                if let Some(prompt) = &mut self.prompt {
+                    prompt.input = last.trim().to_string();
+                }
+            }
+        }
+    }
+
+    fn open_system(&mut self, path: PathBuf) {
+        self.page = Page::System(Box::new(system::SystemPage::new(self.devel.clone(), self.dir.clone(), path)));
+    }
+
+    /// Lists the system files of `dir`, then the tool's examples, the last opened first selected.
+    fn pick_system(&mut self, dir: &Path) {
+        let mut files = system_files(dir);
+        if dir == self.dir.as_path() {
+            files.extend(system_files(&self.examples));
+            files.extend(system_files(&self.examples.join("samples")));
+        }
+        let last = std::fs::read_to_string(system::last_path_file(&self.dir)).ok().map(|t| PathBuf::from(t.trim()));
+        self.picker = Some(SystemPicker::new(files, last.as_deref()));
+    }
+
     fn run_selected(&mut self) {
         let Some(index) = self.menu.selected() else { return };
         let index = index.min(MENU.len() - 1);
@@ -279,15 +357,8 @@ impl App {
             ),
             5 => self.page = Page::Led(Box::new(led::LedPage::new(self.devel.clone()))),
             6 => {
-                let last = std::fs::read_to_string(system::last_path_file(&self.dir)).unwrap_or_default();
-                self.ask(
-                    PromptAction::System,
-                    "Program a system",
-                    format!("Path of the system file (a `keyboards:` list, see example-system.yaml). {}", system_files_hint(&self.dir)),
-                );
-                if let Some(prompt) = &mut self.prompt {
-                    prompt.input = last.trim().to_string();
-                }
+                let dir = self.dir.clone();
+                self.pick_system(&dir);
             }
             _ => self.quit = true,
         }
@@ -307,7 +378,8 @@ impl App {
     fn run_prompt(&mut self, action: PromptAction, input: &str) {
         if let PromptAction::System = action {
             let path = self.resolve(input);
-            self.page = Page::System(Box::new(system::SystemPage::new(self.devel.clone(), self.dir.clone(), path)));
+            // A folder: pick one of its system files rather than fail to read it.
+            if path.is_dir() { self.pick_system(&path) } else { self.open_system(path) }
             return;
         }
         let result = match action {
@@ -416,7 +488,41 @@ impl App {
         if let Some(prompt) = &self.prompt {
             draw_prompt(frame, prompt.title, &prompt.hint, &prompt.input, Feedback::None);
         }
+        if let Some(picker) = &mut self.picker {
+            draw_picker(frame, picker);
+        }
     }
+}
+
+fn draw_picker(frame: &mut Frame, picker: &mut SystemPicker) {
+    let mut items: Vec<ListItem> = picker
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let place = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+            ListItem::new(Line::from(vec![
+                Span::raw(if i < 9 { format!("{} ", i + 1) } else { "  ".to_string() }).dark_gray(),
+                Span::raw(format!("{name:<24}")).bold(),
+                Span::raw(format!(" {place}")).dark_gray(),
+            ]))
+        })
+        .collect();
+    let n = picker.files.len();
+    items.push(ListItem::new(Line::from(vec![
+        Span::raw(if n < 9 { format!("{} ", n + 1) } else { "  ".to_string() }).dark_gray(),
+        Span::raw("Enter a path…").italic(),
+    ])));
+    let height = items.len() as u16 + 4;
+    let area = centered(frame.area(), 100, height);
+    frame.render_widget(Clear, area);
+    let [list_area, help_area] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
+        .areas(Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) });
+    frame.render_widget(Block::bordered().title(" Program a system: pick a file ").border_style(Style::new().fg(ACCENT)), area);
+    let list = List::new(items).highlight_style(Style::new().fg(ACCENT).reversed()).highlight_symbol("▶ ");
+    frame.render_stateful_widget(list, list_area, &mut picker.list);
+    frame.render_widget(help_line(&[("↑↓", "select"), ("Enter", "open"), ("1-9", "open directly"), ("p", "path"), ("Esc", "cancel")]), help_area);
 }
 
 fn load_config_file(path: &Path) -> Result<Config> {
@@ -428,18 +534,18 @@ fn parse_address(text: &str) -> Result<(u8, u8)> {
     crate::parse::from_str(crate::parse::address, text).map_err(|e| anyhow!("bad address {text:?}, expected <bus>:<address>: {e:?}"))
 }
 
-/// The YAML files of `dir` that hold a `keyboards:` list.
-fn system_files_hint(dir: &Path) -> String {
-    let mut files: Vec<String> = std::fs::read_dir(dir)
+/// The YAML files of `dir` that hold a `keyboards:` list, sorted by name.
+fn system_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.lines().any(|l| l.starts_with("keyboards:"))))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".yaml") || name.ends_with(".yml"))
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
+        .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l.starts_with("keyboards:"))))
         .collect();
     files.sort();
-    if files.is_empty() { format!("No system file in {} yet.", dir.display()) } else { format!("In {}: {}", dir.display(), files.join(", ")) }
+    files
 }
 
 fn yaml_files_hint(dir: &Path) -> String {
@@ -592,6 +698,48 @@ mod tests {
         // Another command replaces the list.
         app.handle_key(key(KeyCode::Char('3')));
         assert!(app.scan.is_none());
+    }
+
+    #[test]
+    fn program_a_system_lists_the_files_then_a_path_line() {
+        let base = std::env::temp_dir().join(format!("ch57x-tui-picker-{}", std::process::id()));
+        let (dir, examples) = (base.join("mine"), base.join("tool"));
+        std::fs::create_dir_all(examples.join("samples")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let system = "keyboards: []\n";
+        std::fs::write(dir.join("club.yaml"), system).unwrap();
+        std::fs::write(dir.join("pad.yaml"), "model: ch57x-2\n").unwrap();
+        std::fs::write(examples.join("example-system.yaml"), system).unwrap();
+        std::fs::write(examples.join("samples/mythic-keys.yaml"), system).unwrap();
+
+        let mut app = App::new(DevelOptions::default(), dir.clone());
+        app.examples = examples.clone();
+        app.handle_key(key(KeyCode::Char('7')));
+        let text = screen(&mut app);
+        // Red if the picker lists a mapping file, or leaves out the tool's examples.
+        assert!(text.contains("club.yaml") && text.contains("example-system.yaml") && text.contains("mythic-keys.yaml"), "{text}");
+        assert!(!text.contains("pad.yaml") && text.contains("Enter a path"), "{text}");
+        // 3 opens the third file directly.
+        app.handle_key(key(KeyCode::Char('3')));
+        assert!(matches!(app.page, Page::System(_)), "a digit opens its file");
+        assert!(app.picker.is_none());
+
+        // The last line asks for a path; a folder there lists its system files.
+        app.page = Page::Home;
+        app.handle_key(key(KeyCode::Char('7')));
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.prompt.is_some(), "the last line asks for a path");
+        let other = base.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("shop.yaml"), system).unwrap();
+        app.prompt.as_mut().unwrap().input = other.display().to_string();
+        app.handle_key(key(KeyCode::Enter));
+        let picker = app.picker.as_ref().expect("a folder opens the picker, not the page");
+        // Red if the page tries to read the folder as a file (the old "Is a directory" error).
+        assert_eq!(picker.files, vec![other.join("shop.yaml")]);
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
