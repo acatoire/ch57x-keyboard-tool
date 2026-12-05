@@ -1,0 +1,118 @@
+# Mythic Keys: the physical controller of the Mythic Tools life counter.
+# Five mini keyboards (one per player) and a one-key "next turn" button, on one USB hub
+# plugged into the phone or tablet that runs the game.
+#
+# Each player's pad (ch57x-2: 3 keys and a knob):
+#
+#   knob right   life +1
+#   knob left    life -1
+#   key 1        end of my turn
+#   key 2        to define (sent, the app does nothing with it yet)
+#   key 3        to define
+#   knob press   Enter: next turn, like the next-turn button
+#
+#   player   +1   -1   end   key 2   key 3
+#   1        B    C    D     E       F1
+#   2        F    G    H     I       F2
+#   3        J    K    L     N       F3
+#   4        O    P    R     S       F4
+#   5        T    U    V     X       F5
+#
+# Every key must stay at the same place on QWERTY and AZERTY. The 20 letters above are the
+# ones that do (A, M, Q, W, Z move, and Y moves on QWERTZ), so key 3 uses F1 to F5.
+#
+# The next-turn button (ch57x-3, one key) types Enter: ends the turn of whoever is playing.
+# The app's defaults (Settings > Game > USB keyboard) use these same keys.
+#
+# The player pads have no serial number: each is found by the hub port it is plugged into.
+# Plug them in player order, then use the tool's assign action to fill `port`.
+# Upload: `ch57x-keyboard-tool` > System > this file > u (macOS: the next-turn button needs sudo).
+name: Mythic Keys, 5 players + next turn
+keyboards:
+  - name: Player 1
+    port: "1-1.3"
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["d", "e", "f1"]
+          knobs:
+            - ccw: "c"
+              press: "enter"
+              cw: "b"
+  - name: Player 2
+    port: "1-1.4"
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["h", "i", "f2"]
+          knobs:
+            - ccw: "g"
+              press: "enter"
+              cw: "f"
+  - name: Player 3
+    port: null   # not plugged yet
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["l", "n", "f3"]
+          knobs:
+            - ccw: "k"
+              press: "enter"
+              cw: "j"
+  - name: Player 4
+    port: null   # not plugged yet
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["r", "s", "f4"]
+          knobs:
+            - ccw: "p"
+              press: "enter"
+              cw: "o"
+  - name: Player 5
+    port: null   # not plugged yet
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["v", "x", "f5"]
+          knobs:
+            - ccw: "u"
+              press: "enter"
+              cw: "t"
+  - name: Next turn
+    serial: "EB60121120051103"
+    mapping:
+      model: ch57x-3
+      orientation: normal
+      rows: 1
+      columns: 1
+      knobs: 0
+      layers:
+        - buttons:
+            - ["enter"]
+          knobs: []

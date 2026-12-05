@@ -619,6 +619,16 @@ keyboards:
     #[test]
     fn the_example_system_file_is_valid() {
         let file: SystemFile = serde_yaml::from_str(include_str!("../../example-system.yaml")).unwrap();
+        assert_eq!(file.keyboards.len(), 2);
+        for entry in &file.keyboards {
+            entry.mapping.validate().unwrap_or_else(|e| panic!("{}: {e:#}", entry.name));
+        }
+    }
+
+    #[test]
+    fn the_mythic_keys_sample_is_valid() {
+        let file: SystemFile = serde_yaml::from_str(include_str!("../../samples/mythic-keys.yaml")).unwrap();
+        // 5 player pads and the next-turn button.
         assert_eq!(file.keyboards.len(), 6);
         for entry in &file.keyboards {
             entry.mapping.validate().unwrap_or_else(|e| panic!("{}: {e:#}", entry.name));

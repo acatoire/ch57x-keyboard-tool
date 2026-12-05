@@ -160,7 +160,7 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   what it turns on, its colour and layer where the model has them, and the `led`
   command it sends. `Enter` applies it to that keyboard only.
 * **Program a system** opens one file that describes several keyboards (see
-  [`example-system.yaml`](example-system.yaml)): a `name` per keyboard, where it is
+  [`example-system.yaml`](example-system.yaml), and [`samples/mythic-keys.yaml`](samples/mythic-keys.yaml) for a full controller): a `name` per keyboard, where it is
   plugged (`port`, or `serial` for pads that report one) and its `mapping`, in the same
   format as a mapping file. The page lists each keyboard, plugged in or not and whether
   it matches its last upload; `u` uploads every plugged keyboard of the file in turn
