@@ -5,6 +5,7 @@
 //! saved and uploaded to that keyboard.
 
 mod editor;
+mod keytest;
 mod mapping;
 
 use std::path::{Path, PathBuf};
@@ -89,6 +90,24 @@ enum Page {
     Editor(Box<editor::Editor>),
 }
 
+/// Result of "List keyboards": two tabs, each in a simple or an advanced view.
+struct Scan {
+    devices: Vec<crate::list::ListedDevice>,
+    hubs: Vec<crate::hubs::ListedHub>,
+    /// 0 = keyboards, 1 = hubs.
+    tab: usize,
+    advanced: bool,
+}
+
+impl Scan {
+    fn text(&self) -> String {
+        match self.tab {
+            0 => crate::list::keyboards_text(&self.devices, self.advanced),
+            _ => crate::hubs::hubs_text(&self.hubs, self.advanced),
+        }
+    }
+}
+
 pub(crate) struct App {
     devel: DevelOptions,
     dir: PathBuf,
@@ -96,6 +115,7 @@ pub(crate) struct App {
     output_title: String,
     output: String,
     scroll: u16,
+    scan: Option<Scan>,
     prompt: Option<Prompt>,
     page: Page,
     quit: bool,
@@ -111,6 +131,7 @@ impl App {
             output_title: "Output".to_string(),
             output: "Pick a command with ↑ ↓ and press Enter.".to_string(),
             scroll: 0,
+            scan: None,
             prompt: None,
             page: Page::Home,
             quit: false,
@@ -121,17 +142,23 @@ impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while !self.quit {
             terminal.draw(|frame| self.draw(frame))?;
-            if let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
-                self.handle_key(key);
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+                Event::Mouse(mouse) => {
+                    if let Page::Editor(editor) = &mut self.page {
+                        editor.handle_mouse(mouse);
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
     }
 
     pub(crate) fn handle_key(&mut self, key: KeyEvent) {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        // While testing a pad, ctrl-c is a key under test, not "quit".
+        let testing = matches!(&self.page, Page::Editor(editor) if editor.is_testing());
+        if !testing && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
         }
@@ -153,6 +180,16 @@ impl App {
             KeyCode::Char('r') => {
                 self.restart = true;
                 self.quit = true;
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab if self.scan.is_some() => {
+                let scan = self.scan.as_mut().unwrap();
+                scan.tab = 1 - scan.tab;
+                self.scroll = 0;
+            }
+            KeyCode::Char('a') if self.scan.is_some() => {
+                let scan = self.scan.as_mut().unwrap();
+                scan.advanced = !scan.advanced;
+                self.scroll = 0;
             }
             KeyCode::Up | KeyCode::Char('k') => self.menu.select_previous(),
             KeyCode::Down | KeyCode::Char('j') => self.menu.select_next(),
@@ -191,11 +228,15 @@ impl App {
         let index = index.min(MENU.len() - 1);
         match index {
             0 => {
-                let text = match crate::list::list_devices(false).and_then(|d| Ok((d, crate::hubs::list_hubs()?))) {
-                    Ok((devices, hubs)) => crate::list::full_text(&devices, &hubs),
-                    Err(err) => format!("Error: {err:#}"),
-                };
-                self.show("Keyboards", text);
+                match crate::list::list_devices(false).and_then(|d| Ok((d, crate::hubs::list_hubs()?))) {
+                    Ok((devices, hubs)) => {
+                        // Keep the tab and view picked last time.
+                        let (tab, advanced) = self.scan.as_ref().map_or((0, false), |s| (s.tab, s.advanced));
+                        self.scan = Some(Scan { devices, hubs, tab, advanced });
+                        self.scroll = 0;
+                    }
+                    Err(err) => self.show("Keyboards", format!("Error: {err:#}")),
+                }
             }
             1 => self.page = Page::Editor(Box::new(editor::Editor::new(self.devel.clone(), self.dir.clone()))),
             2 => self.show("Key names", crate::show_keys_text()),
@@ -215,6 +256,7 @@ impl App {
     }
 
     fn show(&mut self, title: &str, text: String) {
+        self.scan = None;
         self.output_title = title.to_string();
         self.output = text;
         self.scroll = 0;
@@ -286,13 +328,35 @@ impl App {
             .highlight_symbol("▶ ");
         frame.render_stateful_widget(menu, left, &mut self.menu);
 
-        let output = Paragraph::new(self.output.as_str())
-            .block(Block::bordered().title(format!(" {} ", self.output_title)))
+        let (title, text) = match &self.scan {
+            Some(scan) => {
+                let tab = |i: usize, name: String| {
+                    let span = Span::raw(format!(" {name} "));
+                    if scan.tab == i { span.fg(Color::Black).bg(ACCENT).bold() } else { span.dark_gray() }
+                };
+                let title = Line::from(vec![
+                    Span::raw(" "),
+                    tab(0, format!("Keyboards ({})", scan.devices.len())),
+                    Span::raw(" "),
+                    tab(1, format!("Hubs ({})", scan.hubs.len())),
+                    Span::raw(format!("  {} view ", if scan.advanced { "advanced" } else { "simple" })).dark_gray(),
+                ]);
+                (title, scan.text())
+            }
+            None => (Line::from(format!(" {} ", self.output_title)), self.output.clone()),
+        };
+        let output = Paragraph::new(text)
+            .block(Block::bordered().title(title))
             .wrap(Wrap { trim: false })
             .scroll((self.scroll, 0));
         frame.render_widget(output, right);
 
-        frame.render_widget(help_line(&[("↑↓", "select"), ("Enter", "run"), ("1-7", "run directly"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]), footer);
+        let keys: &[(&str, &str)] = if self.scan.is_some() {
+            &[("↑↓", "select"), ("Enter", "run"), ("←→", "keyboards/hubs"), ("a", "simple/advanced"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
+        } else {
+            &[("↑↓", "select"), ("Enter", "run"), ("1-7", "run directly"), ("PgUp/PgDn", "scroll"), ("q", "quit"), ("r", "restart")]
+        };
+        frame.render_widget(help_line(keys), footer);
 
         if let Some(prompt) = &self.prompt {
             draw_prompt(frame, prompt.title, &prompt.hint, &prompt.input, Feedback::None);
@@ -437,6 +501,22 @@ mod tests {
         assert!(screen(&mut app).contains("r restart"));
         app.handle_key(key(KeyCode::Char('r')));
         assert!(app.quit && app.restart);
+    }
+
+    #[test]
+    fn list_has_keyboard_and_hub_tabs_in_two_views() {
+        let mut app = App::new(DevelOptions::default(), PathBuf::from("."));
+        app.scan = Some(Scan { devices: vec![], hubs: vec![], tab: 0, advanced: false });
+        let text = screen(&mut app);
+        assert!(text.contains("Keyboards (0)") && text.contains("Hubs (0)") && text.contains("simple view"), "{text}");
+        app.handle_key(key(KeyCode::Right));
+        app.handle_key(key(KeyCode::Char('a')));
+        let scan = app.scan.as_ref().unwrap();
+        assert_eq!((scan.tab, scan.advanced), (1, true));
+        assert!(screen(&mut app).contains("No USB hub"));
+        // Another command replaces the list.
+        app.handle_key(key(KeyCode::Char('3')));
+        assert!(app.scan.is_none());
     }
 
     #[test]

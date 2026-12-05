@@ -81,6 +81,10 @@ pub struct ListCommand {
     /// Print JSON instead of text
     #[arg(long)]
     pub json: bool,
+
+    /// Every detail: interfaces, endpoints, strings, per-port counters
+    #[arg(long, short)]
+    pub advanced: bool,
 }
 
 #[derive(Parser)]

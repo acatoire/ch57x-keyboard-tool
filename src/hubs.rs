@@ -112,12 +112,55 @@ pub fn list_hubs() -> Result<Vec<ListedHub>> {
     Ok(hubs)
 }
 
-pub fn hubs_text(hubs: &[ListedHub]) -> String {
-    let mut out = String::new();
+pub fn hubs_text(hubs: &[ListedHub], advanced: bool) -> String {
     if hubs.is_empty() {
-        out += "No USB hub between the computer and the devices.\n";
-        return out;
+        return "No USB hub between the computer and the devices.\n".to_string();
     }
+    if advanced { advanced_text(hubs) } else { simple_text(hubs) }
+}
+
+/// Each hub on one line, then what is plugged in and any port with errors.
+fn simple_text(hubs: &[ListedHub]) -> String {
+    let mut out = String::new();
+    for hub in hubs {
+        let power = match hub.self_powered {
+            Some(true) => "self-powered",
+            Some(false) => "bus-powered",
+            None => "",
+        };
+        out += &format!(
+            "{}  port {}  {}\n",
+            hub.product.as_deref().unwrap_or("USB hub"),
+            hub.port_path.as_deref().unwrap_or("-"),
+            power,
+        );
+        for port in &hub.ports {
+            if port.device.is_none() && !port.has_errors() {
+                continue;
+            }
+            let mut errors = vec![];
+            for (name, value) in [
+                ("enumeration failures", port.enumeration_failures),
+                ("address failures", port.address_failures),
+                ("over-currents", port.over_currents),
+            ] {
+                if let Some(n) = value.filter(|&n| n > 0) {
+                    errors.push(format!("{n} {name}"));
+                }
+            }
+            let errors = if errors.is_empty() { String::new() } else { format!("  ⚠ {}", errors.join(", ")) };
+            out += &format!("  {}: {}{}\n", port.number, port.device.as_deref().unwrap_or("(empty)"), errors);
+        }
+    }
+    if hubs.iter().flat_map(|h| &h.ports).any(HubPort::has_errors) {
+        out += "⚠ Suspect the cable, the device's USB connector, or not enough power on that hub.\n";
+    }
+    out
+}
+
+/// Power and every port with its counters (`list --advanced`).
+fn advanced_text(hubs: &[ListedHub]) -> String {
+    let mut out = String::new();
     for hub in hubs {
         out += &format!(
             "{}:{}  {}  port path {}  {}\n",
@@ -399,11 +442,16 @@ mod tests {
                 HubPort { number: 4, device: Some("1189:8890 ch57x-2".into()), connect_count: Some(5), over_currents: Some(1), ..Default::default() },
             ],
         };
-        let text = hubs_text(&[hub]);
+        let text = hubs_text(std::slice::from_ref(&hub), true);
         assert!(text.contains("bus-powered"), "{text}");
         assert!(text.contains("port 3: (empty)"), "{text}");
         assert!(text.contains("port 4: 1189:8890 ch57x-2"), "{text}");
         assert!(text.contains("over-currents 1  ⚠"), "{text}");
         assert!(text.contains("not enough power"), "{text}");
+
+        let simple = hubs_text(&[hub], false);
+        assert!(simple.contains("USB2.1 Hub  port 1-1  bus-powered"), "{simple}");
+        assert!(!simple.contains("(empty)"), "empty ports without errors are left out:\n{simple}");
+        assert!(simple.contains("4: 1189:8890 ch57x-2  ⚠ 1 over-currents"), "{simple}");
     }
 }

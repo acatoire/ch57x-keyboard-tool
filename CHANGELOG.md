@@ -6,6 +6,8 @@
   upload the mapping of each detected keyboard
 - `list` also shows the USB hubs: power, devices per port and, on macOS, per-port
   connect / enumeration-failure / over-current counters
+- `list` is short by default (one line per keyboard and hub port); `--advanced` gives
+  every detail
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)

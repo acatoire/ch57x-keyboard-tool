@@ -99,7 +99,9 @@ Install [USBDK](https://github.com/daynix/UsbDk/releases).
 ./ch57x-keyboard-tool list
 ```
 
-Shows every connected keyboard the tool knows: VID:PID, possible `model`, the
+Shows one line per connected keyboard (model, port path, `--address`, serial number),
+then the USB hubs and what is plugged into them. `--advanced` (`-a`) gives every detail
+of each keyboard the tool knows: VID:PID, possible `model`, the
 `--address` to pass when several identical keyboards are plugged in, the physical port
 path (which, unlike the address, survives a replug), serial number, HID interfaces and
 the interface used for programming. A second section lists the USB hubs: how each is
@@ -131,12 +133,17 @@ problem. `--json` prints the same as JSON (`{"keyboards": [...], "hubs": [...]}`
 A terminal interface over the other commands, for macOS, Linux and Windows:
 
 * **Home** lists every command (list keyboards, show keys, validate, upload, LED mode)
-  and runs it in place, with its output on the right.
+  and runs it in place, with its output on the right. "List keyboards" shows two tabs,
+  Keyboards and Hubs (`←` `→`), each in a simple or an advanced view (`a`).
 * **Edit keyboard configs** lists the detected keyboards and opens the mapping file of
   the selected one: buttons and knob actions in a grid, one layer at a time. Each
   action is checked as you type; `s` saves (and validates), `u` saves and uploads to
   that keyboard only, `n` creates a new mapping, `o` opens another file (e.g. one
   shared by identical pads), `+` / `-` add or remove a layer.
+* `t` opens a test area: press the pad's keys and turn its knob, and the interface shows
+  what arrived and lights up the cell that sent it. Media keys (volume, play) never
+  reach a terminal, and letters arrive as the OS layout types them (AZERTY swaps `q`/`a`).
+* With unsaved changes, `Esc` asks first: `s` saves, `Esc` again leaves without saving.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 
 Each keyboard gets its own file in `--dir` (default: the current folder), named after

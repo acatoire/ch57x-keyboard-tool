@@ -68,19 +68,48 @@ pub fn run(command: &ListCommand) -> Result<()> {
         return Ok(());
     }
 
-    print!("{}", full_text(&devices, &hubs));
+    print!("{}", full_text(&devices, &hubs, command.advanced));
     Ok(())
 }
 
 /// Keyboards, then the hubs section: the whole text of `list`.
-pub fn full_text(devices: &[ListedDevice], hubs: &[crate::hubs::ListedHub]) -> String {
-    let mut out = list_text(devices);
+pub fn full_text(devices: &[ListedDevice], hubs: &[crate::hubs::ListedHub], advanced: bool) -> String {
+    let mut out = keyboards_text(devices, advanced);
     out += "\n── USB hubs ──\n\n";
-    out += &crate::hubs::hubs_text(hubs);
+    out += &crate::hubs::hubs_text(hubs, advanced);
+    if !advanced {
+        out += "\nMore detail (interfaces, endpoints, port counters): --advanced\n";
+    }
     out
 }
 
-/// Text output of `list`, also shown by the interactive interface.
+/// The keyboards: one line each, or every detail with `advanced`.
+pub fn keyboards_text(devices: &[ListedDevice], advanced: bool) -> String {
+    if advanced { list_text(devices) } else { simple_text(devices) }
+}
+
+/// One line per keyboard: what is needed to pick it and program it.
+fn simple_text(devices: &[ListedDevice]) -> String {
+    if devices.is_empty() {
+        return "No ch57x keyboard found. Check the cable carries data, and on macOS that the accessory was allowed.\n".to_string();
+    }
+    let mut out = String::new();
+    for d in devices {
+        let models = if d.models.is_empty() { "unsupported".to_string() } else { d.models.iter().map(|m| m.model.as_str()).join("/") };
+        out += &format!(
+            "{}:{}  {:<9} port {:<9} address {:<6} {}\n",
+            d.vendor_id.trim_start_matches("0x"),
+            d.product_id.trim_start_matches("0x"),
+            models,
+            d.port_path.as_deref().unwrap_or("-"),
+            format!("{}:{}", d.bus, d.address),
+            d.serial_number.as_deref().map_or("no serial".to_string(), |s| format!("serial {s}")),
+        );
+    }
+    out
+}
+
+/// Every detail of each keyboard (`list --advanced`).
 pub fn list_text(devices: &[ListedDevice]) -> String {
     let mut out = String::new();
     if devices.is_empty() {
