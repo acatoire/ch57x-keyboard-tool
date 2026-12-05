@@ -537,10 +537,15 @@ impl Editor {
             self.error("Nothing to upload: press n to create a mapping.".to_string());
             return;
         }
+        // u always saves first: the file on disk is what the pad gets.
         self.save();
+        if self.is_dirty() {
+            return; // save failed and said why
+        }
+        let path = self.doc.as_ref().map(|d| short_path(&d.path, &self.dir)).unwrap_or_default();
         let config = self.doc.as_ref().and_then(|d| d.config.as_ref()).unwrap();
         if let Some(problem) = config.first_invalid() {
-            self.error(format!("Not uploaded: {problem}"));
+            self.error(format!("Saved {path}, not uploaded: {problem}"));
             return;
         }
         let sent = config.clone();
@@ -557,11 +562,11 @@ impl Editor {
                     doc.on_pad = Some(OnPad { config: sent, age: "just now".to_string() });
                 }
                 match kept {
-                    Ok(()) => self.ok(format!("Uploaded to the {model} keyboard at {}:{} 🎉 Try its keys (t).", address.0, address.1)),
+                    Ok(()) => self.ok(format!("Saved {path} and uploaded it to the {model} keyboard at {}:{} 🎉 Try its keys (t).", address.0, address.1)),
                     Err(err) => self.error(format!("Uploaded, but could not record it for later comparison: {err:#}")),
                 }
             }
-            Err(err) => self.error(format!("Upload failed: {err:#}")),
+            Err(err) => self.error(format!("Saved {path}, but the upload failed: {err:#}")),
         }
     }
 
@@ -589,8 +594,8 @@ impl Editor {
         frame.render_widget(Paragraph::new(self.status.clone()), status);
         let keys: &[(&str, &str)] = match (self.test.is_some(), self.focus) {
             (true, _) => &[("pad keys / knob", "show what arrives"), ("Esc", "stop testing")],
-            (false, Focus::Devices) => &[("↑↓", "keyboard"), ("Tab/Enter", "edit"), ("l", "rescan"), ("n", "new"), ("o", "open file"), ("u", "upload"), ("t", "test"), ("L", "layout"), ("Esc", "home")],
-            (false, Focus::Grid) => &[("arrows", "move"), ("Enter", "edit"), ("Del", "clear"), ("[ ]", "layer"), ("+ -", "layers"), ("s", "save"), ("u", "upload"), ("t", "test"), ("L", "layout"), ("Tab", "keyboards"), ("Esc", "home")],
+            (false, Focus::Devices) => &[("↑↓", "keyboard"), ("Tab/Enter", "edit"), ("l", "rescan"), ("n", "new"), ("o", "open file"), ("u", "save + upload"), ("t", "test"), ("L", "layout"), ("Esc", "home")],
+            (false, Focus::Grid) => &[("arrows", "move"), ("Enter", "edit"), ("Del", "clear"), ("[ ]", "layer"), ("+ -", "layers"), ("s", "save"), ("u", "save + upload"), ("t", "test"), ("L", "layout"), ("Tab", "keyboards"), ("Esc", "home")],
         };
         frame.render_widget(help_line(keys), footer);
 
@@ -761,7 +766,7 @@ impl Editor {
                 let names: Vec<String> = event.cells.iter().map(|&(row, col)| self.cell_label(layer, row, col)).collect();
                 Span::raw(format!("← {}", names.join(", "))).green()
             };
-            let action = Span::raw(format!("{:<16}", event.action)).bold();
+            let action = Span::raw(format!("{:<16}", self.layout.display(&event.action))).bold();
             let action = if i == 0 { action.fg(ACCENT) } else { action.dark_gray() };
             lines.push(Line::from(vec![Span::raw("  "), action, what]));
         }
@@ -1039,6 +1044,26 @@ mod tests {
         current.save(&dir.join(".uploaded/ch57x-2-port1-1.3.yaml")).unwrap();
         let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
         assert!(screen(&mut editor).contains("Keyboard: same as this mapping"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn upload_saves_the_file_first_even_when_the_upload_fails() {
+        let dir = temp_dir("upload-saves");
+        // Address 250 matches no real device: nothing reaches a plugged-in pad.
+        let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(250, "9-9")]);
+        editor.handle_key(key(KeyCode::Char('n')));
+        editor.handle_key(key(KeyCode::Enter));
+        editor.handle_key(key(KeyCode::Enter));
+        typed(&mut editor, "b");
+        editor.handle_key(key(KeyCode::Enter));
+        editor.handle_key(key(KeyCode::Char('u')));
+        // Red if u stops saving: the file would not exist.
+        let saved = std::fs::read_to_string(dir.join("ch57x-2-port9-9.yaml")).unwrap();
+        assert!(saved.contains("\"b\""), "{saved}");
+        assert!(!editor.is_dirty());
+        let status: String = editor.status.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(status.starts_with("✗ Saved ch57x-2-port9-9.yaml, but the upload failed"), "{status}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
