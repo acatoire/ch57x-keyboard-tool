@@ -14,7 +14,7 @@ pub struct Options {
     pub devel_options: DevelOptions,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone, Default)]
 #[clap(version, next_help_heading = "Internal options (use with caution)")]
 pub struct DevelOptions {
     #[arg(long, value_parser=hex_or_decimal)]
@@ -52,6 +52,9 @@ pub enum Command {
     /// List connected keyboards: model, USB address, interfaces
     List(ListCommand),
 
+    /// Interactive terminal interface: run commands, edit and upload keyboard configs
+    Tui(TuiCommand),
+
     /// Show supported keys and modifiers
     ShowKeys,
 
@@ -78,6 +81,13 @@ pub struct ListCommand {
     /// Print JSON instead of text
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Parser)]
+pub struct TuiCommand {
+    /// Folder holding the mapping files edited from the interface
+    #[arg(long, default_value = ".")]
+    pub dir: std::path::PathBuf,
 }
 
 #[derive(Parser)]

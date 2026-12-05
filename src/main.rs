@@ -1,8 +1,10 @@
 mod config;
+mod hubs;
 mod keyboard;
 mod list;
 mod options;
 mod parse;
+mod tui;
 
 use std::io::{BufReader, Read, StdinLock};
 
@@ -34,34 +36,9 @@ fn main() -> Result<()> {
     match options.command {
         Command::List(command) => list::run(&command)?,
 
-        Command::ShowKeys => {
-            println!("Modifiers: ");
-            for m in Modifier::iter() {
-                println!(" - {}", m.get_serializations().iter().join(" / "));
-            }
+        Command::Tui(command) => tui::run(&options.devel_options, &command)?,
 
-            println!();
-            println!("Keys:");
-            for c in WellKnownCode::iter() {
-                println!(" - {c}");
-            }
-
-            println!();
-            println!("Custom key syntax (use decimal code): <110>");
-
-            println!();
-            println!("Media keys:");
-            for c in MediaCode::iter() {
-                println!(" - {}", c.get_serializations().iter().join(" / "));
-            }
-
-            println!();
-            println!("Mouse actions:");
-            println!(" - wheel(-100)");
-            println!(" - click(left+right)");
-            println!(" - move(5,0)");
-            println!(" - drag(left+right,0,5)");
-        }
+        Command::ShowKeys => print!("{}", show_keys_text()),
 
         Command::Validate(params) => {
             let config: Config = load_config(&params)
@@ -74,54 +51,16 @@ fn main() -> Result<()> {
             let config: Config = load_config(&params)
                 .context("load mapping config")?;
             let configured_model = config.model;
-            let (buttons, knobs) = (config.rows * config.columns, config.knobs);
-            let layers = config.render().context("render mapping config")?;
-
-            let (handle, endpoint, model) = open_device(&options.devel_options, configured_model)?;
+            let model = upload(&options.devel_options, config)?;
             if configured_model.is_none() {
                 eprintln!(
                     "⚠️ Configuration file does not specify `model`. This field will be required in a future version. Add `model: {model}`."
                 );
             }
-            let keyboard = create_driver(model, buttons, knobs)?;
-
-            let mut output = Vec::new();
-
-            // Apply keyboard mapping.
-            for (layer_idx, layer) in layers.iter().enumerate() {
-                for (button_idx, macro_) in layer.buttons.iter().enumerate() {
-                    if let Some(macro_) = macro_ {
-                        keyboard.bind_key(layer_idx as u8, Key::Button(button_idx as u8), macro_, &mut output)
-                            .context("bind key")?;
-                    }
-                }
-
-                for (knob_idx, knob) in layer.knobs.iter().enumerate() {
-                    if let Some(macro_) = &knob.ccw {
-                        keyboard.bind_key(layer_idx as u8, Key::Knob(knob_idx as u8, KnobAction::RotateCCW), macro_, &mut output)?;
-                    }
-                    if let Some(macro_) = &knob.press {
-                        keyboard.bind_key(layer_idx as u8, Key::Knob(knob_idx as u8, KnobAction::Press), macro_, &mut output)?;
-                    }
-                    if let Some(macro_) = &knob.cw {
-                        keyboard.bind_key(layer_idx as u8, Key::Knob(knob_idx as u8, KnobAction::RotateCW), macro_, &mut output)?;
-                    }
-                }
-            }
-
-            // Send all accumulated data to device
-            send_to_device(&handle, endpoint, &output)?;
         }
 
-        Command::Led(LedCommand { model, mut args }) => {
-            let (handle, endpoint, model) = open_device(&options.devel_options, model)?;
-            // TODO: fix this dirty hack
-            let mut keyboard = create_driver(model, 0, 0)?;
-            let mut output = Vec::new();
-
-            args.insert(0, "led".to_string());
-            keyboard.set_led(&args, &mut output)?;
-            send_to_device(&handle, endpoint, &output)?;
+        Command::Led(LedCommand { model, args }) => {
+            set_led(&options.devel_options, model, args)?;
         }
 
         Command::TestLed(TestLedCommand { model, mut args }) => {
@@ -137,6 +76,90 @@ fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// Text of the `show-keys` command.
+pub(crate) fn show_keys_text() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "Modifiers: ");
+    for m in Modifier::iter() {
+        let _ = writeln!(out, " - {}", m.get_serializations().iter().join(" / "));
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Keys:");
+    for c in WellKnownCode::iter() {
+        let _ = writeln!(out, " - {c}");
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Custom key syntax (use decimal code): <110>");
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Media keys:");
+    for c in MediaCode::iter() {
+        let _ = writeln!(out, " - {}", c.get_serializations().iter().join(" / "));
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Mouse actions:");
+    let _ = writeln!(out, " - wheel(-100)");
+    let _ = writeln!(out, " - click(left+right)");
+    let _ = writeln!(out, " - move(5,0)");
+    let _ = writeln!(out, " - drag(left+right,0,5)");
+    out
+}
+
+/// Renders the config and writes it to the device. Returns the model used.
+pub(crate) fn upload(devel_options: &DevelOptions, config: Config) -> Result<KeyboardModel> {
+    let configured_model = config.model;
+    let (buttons, knobs) = (config.rows * config.columns, config.knobs);
+    let layers = config.render().context("render mapping config")?;
+
+    let (handle, endpoint, model) = open_device(devel_options, configured_model)?;
+    let keyboard = create_driver(model, buttons, knobs)?;
+
+    let mut output = Vec::new();
+
+    // Apply keyboard mapping.
+    for (layer_idx, layer) in layers.iter().enumerate() {
+        for (button_idx, macro_) in layer.buttons.iter().enumerate() {
+            if let Some(macro_) = macro_ {
+                keyboard.bind_key(layer_idx as u8, Key::Button(button_idx as u8), macro_, &mut output)
+                    .context("bind key")?;
+            }
+        }
+
+        for (knob_idx, knob) in layer.knobs.iter().enumerate() {
+            if let Some(macro_) = &knob.ccw {
+                keyboard.bind_key(layer_idx as u8, Key::Knob(knob_idx as u8, KnobAction::RotateCCW), macro_, &mut output)?;
+            }
+            if let Some(macro_) = &knob.press {
+                keyboard.bind_key(layer_idx as u8, Key::Knob(knob_idx as u8, KnobAction::Press), macro_, &mut output)?;
+            }
+            if let Some(macro_) = &knob.cw {
+                keyboard.bind_key(layer_idx as u8, Key::Knob(knob_idx as u8, KnobAction::RotateCW), macro_, &mut output)?;
+            }
+        }
+    }
+
+    // Send all accumulated data to device
+    send_to_device(&handle, endpoint, &output)?;
+    Ok(model)
+}
+
+/// Sends an LED command (`args` as given after `led` on the command line).
+pub(crate) fn set_led(devel_options: &DevelOptions, model: Option<KeyboardModel>, mut args: Vec<String>) -> Result<()> {
+    let (handle, endpoint, model) = open_device(devel_options, model)?;
+    // TODO: fix this dirty hack
+    let mut keyboard = create_driver(model, 0, 0)?;
+    let mut output = Vec::new();
+
+    args.insert(0, "led".to_string());
+    keyboard.set_led(&args, &mut output)?;
+    send_to_device(&handle, endpoint, &output)?;
     Ok(())
 }
 
@@ -375,7 +398,7 @@ fn find_device(
     }
 }
 
-fn load_config(params: &ConfigParams) -> Result<Config> {
+pub(crate) fn load_config(params: &ConfigParams) -> Result<Config> {
     // Load and validate mapping.
     let mut stdin_reader: BufReader<StdinLock<'static>>;
     let mut file_reader: BufReader<std::fs::File>;

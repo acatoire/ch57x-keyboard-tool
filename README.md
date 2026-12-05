@@ -12,6 +12,7 @@
 * [Usage](#usage)
     * [Commands and options](#commands-and-options)
     * [Find the connected keyboard](#find-the-connected-keyboard)
+    * [Interactive interface](#interactive-interface)
     * [Validate the config file](#validate-the-config-file)
     * [Upload the config to the keyboard](#upload-the-config-to-the-keyboard)
     * [Change LED configuration](#change-led-configuration)
@@ -101,8 +102,11 @@ Install [USBDK](https://github.com/daynix/UsbDk/releases).
 Shows every connected keyboard the tool knows: VID:PID, possible `model`, the
 `--address` to pass when several identical keyboards are plugged in, the physical port
 path (which, unlike the address, survives a replug), serial number, HID interfaces and
-the interface used for programming. `--json` prints the same as JSON; `--all` lists
-every USB device, handy for a keyboard with an unknown product ID.
+the interface used for programming. A second section lists the USB hubs: how each is
+powered, what is plugged into each port and, on macOS, the per-port counters (connects,
+enumeration failures, over-currents) that tell a power or cable problem from a keyboard
+problem. `--json` prints the same as JSON (`{"keyboards": [...], "hubs": [...]}`);
+`--all` lists every USB device, handy for a keyboard with an unknown product ID.
 
 ```
 1189:8890  Bus 001 Address 004  model: ch57x-2
@@ -117,6 +121,28 @@ every USB device, handy for a keyboard with an unknown product ID.
   interface #3:  HID mouse (boot)  [0x82 in 4B]
   ch57x-2: programs through interface #1, endpoint 0x02
 ```
+
+### Interactive interface
+
+```sh
+./ch57x-keyboard-tool tui --dir path/to/mappings
+```
+
+A terminal interface over the other commands, for macOS, Linux and Windows:
+
+* **Home** lists every command (list keyboards, show keys, validate, upload, LED mode)
+  and runs it in place, with its output on the right.
+* **Edit keyboard configs** lists the detected keyboards and opens the mapping file of
+  the selected one: buttons and knob actions in a grid, one layer at a time. Each
+  action is checked as you type; `s` saves (and validates), `u` saves and uploads to
+  that keyboard only, `n` creates a new mapping, `o` opens another file (e.g. one
+  shared by identical pads), `+` / `-` add or remove a layer.
+* `r` on the home page restarts the interface, picking up a freshly built binary.
+
+Each keyboard gets its own file in `--dir` (default: the current folder), named after
+its model and serial number, or its USB port path when it has none
+(`ch57x-2-port1-1.3.yaml`): keep identical pads plugged into the same ports. Files
+written by the interface lose their comments.
 
 ### Create configuration file
 
@@ -253,6 +279,7 @@ Commands and their descriptions:
 | Command                | Description                                               |
 | ---------------------- | --------------------------------------------------------- |
 | `list`                 | List connected keyboards (`--json`, `--all`)              |
+| `tui`                  | Interactive interface: run commands, edit and upload maps |
 | `show-keys`            | Display a list of all supported keys and modifiers        |
 | `validate`             | Validate key mappings config from stdin                   |
 | `upload`               | Upload key mappings from stdin to the device              |

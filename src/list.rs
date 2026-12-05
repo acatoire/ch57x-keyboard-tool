@@ -60,22 +60,39 @@ pub struct ListedEndpoint {
 
 pub fn run(command: &ListCommand) -> Result<()> {
     let devices = list_devices(command.all)?;
+    let hubs = crate::hubs::list_hubs()?;
 
     if command.json {
-        println!("{}", serde_json::to_string_pretty(&devices)?);
+        let out = serde_json::json!({ "keyboards": devices, "hubs": hubs });
+        println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
 
+    print!("{}", full_text(&devices, &hubs));
+    Ok(())
+}
+
+/// Keyboards, then the hubs section: the whole text of `list`.
+pub fn full_text(devices: &[ListedDevice], hubs: &[crate::hubs::ListedHub]) -> String {
+    let mut out = list_text(devices);
+    out += "\n── USB hubs ──\n\n";
+    out += &crate::hubs::hubs_text(hubs);
+    out
+}
+
+/// Text output of `list`, also shown by the interactive interface.
+pub fn list_text(devices: &[ListedDevice]) -> String {
+    let mut out = String::new();
     if devices.is_empty() {
-        println!("No ch57x keyboard found.");
-        println!("Check the cable carries data, and on macOS that the accessory was allowed.");
-        println!("Use --all to list every USB device.");
-        return Ok(());
+        out += "No ch57x keyboard found.\n";
+        out += "Check the cable carries data, and on macOS that the accessory was allowed.\n";
+        out += "Use --all to list every USB device.\n";
+        return out;
     }
 
-    for device in &devices {
-        print_device(device);
-        println!();
+    for device in devices {
+        out += &device_text(device);
+        out += "\n";
     }
 
     // Identical pads without a serial number can only be told apart by address.
@@ -87,17 +104,16 @@ pub fn run(command: &ListCommand) -> Result<()> {
         .filter(|(_, group)| group.len() > 1)
         .collect_vec();
     for ((vid, pid), group) in ambiguous {
-        println!(
-            "{} devices are {}:{}: pass --address <bus>:<address> to upload to one of them ({}).",
+        out += &format!(
+            "{} devices are {}:{}: pass --address <bus>:<address> to upload to one of them ({}).\n",
             group.len(),
             vid.trim_start_matches("0x"),
             pid.trim_start_matches("0x"),
             group.iter().map(|d| format!("{}:{}", d.bus, d.address)).join(", "),
         );
-        println!("The address changes when a device is replugged; the port path does not.");
+        out += "The address changes when a device is replugged; the port path does not.\n";
     }
-
-    Ok(())
+    out
 }
 
 pub fn list_devices(all: bool) -> Result<Vec<ListedDevice>> {
@@ -231,13 +247,16 @@ fn class_name(class: u8, subclass: u8, protocol: u8) -> String {
     }
 }
 
-fn print_device(d: &ListedDevice) {
+fn device_text(d: &ListedDevice) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     let models = if d.models.is_empty() {
         "unsupported".to_string()
     } else {
         d.models.iter().map(|m| m.model.as_str()).join(" or ")
     };
-    println!(
+    let _ = writeln!(
+            out,
         "{}:{}  Bus {:03} Address {:03}  model: {}",
         d.vendor_id.trim_start_matches("0x"),
         d.product_id.trim_start_matches("0x"),
@@ -245,14 +264,16 @@ fn print_device(d: &ListedDevice) {
         d.address,
         models,
     );
-    println!("  --address:     {}:{}", d.bus, d.address);
-    println!("  port path:     {}", d.port_path.as_deref().unwrap_or("-"));
+    let _ = writeln!(out, "  --address:     {}:{}", d.bus, d.address);
+    let _ = writeln!(out, "  port path:     {}", d.port_path.as_deref().unwrap_or("-"));
     match &d.open_error {
-        Some(err) => println!("  strings:       not readable ({err})"),
+        Some(err) => {
+            let _ = writeln!(out, "  strings:       not readable ({err})");
+        }
         None => {
-            println!("  manufacturer:  {}", d.manufacturer.as_deref().unwrap_or("-"));
-            println!("  product:       {}", d.product.as_deref().unwrap_or("-"));
-            println!("  serial number: {}", d.serial_number.as_deref().unwrap_or("none"));
+            let _ = writeln!(out, "  manufacturer:  {}", d.manufacturer.as_deref().unwrap_or("-"));
+            let _ = writeln!(out, "  product:       {}", d.product.as_deref().unwrap_or("-"));
+            let _ = writeln!(out, "  serial number: {}", d.serial_number.as_deref().unwrap_or("none"));
         }
     }
     for iface in &d.interfaces {
@@ -265,7 +286,8 @@ fn print_device(d: &ListedDevice) {
             0 => String::new(),
             n => format!(" alt {n}"),
         };
-        println!(
+        let _ = writeln!(
+            out,
             "  interface #{}{}:  {}  [{}]",
             iface.number,
             alt,
@@ -275,8 +297,9 @@ fn print_device(d: &ListedDevice) {
     }
     for m in &d.models {
         match m.interface {
-            Some(iface) => println!("  {}: programs through interface #{}, endpoint {}", m.model, iface, m.endpoint),
-            None => println!("  {}: no HID interface with endpoint {} found", m.model, m.endpoint),
+            Some(iface) => { let _ = writeln!(out, "  {}: programs through interface #{}, endpoint {}", m.model, iface, m.endpoint); }
+            None => { let _ = writeln!(out, "  {}: no HID interface with endpoint {} found", m.model, m.endpoint); }
         }
     }
+    out
 }

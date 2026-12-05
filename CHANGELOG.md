@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `tui` command: terminal interface to run every command, and to edit, save and
+  upload the mapping of each detected keyboard
+- `list` also shows the USB hubs: power, devices per port and, on macOS, per-port
+  connect / enumeration-failure / over-current counters
+
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)
 
