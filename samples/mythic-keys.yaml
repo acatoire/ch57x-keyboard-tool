@@ -12,14 +12,16 @@
 #   knob press   Enter: next turn, like the next-turn button
 #
 #   player   +1   -1   end   key 2   key 3
-#   1        B    C    D     E       F1
-#   2        F    G    H     I       F2
-#   3        J    K    L     N       F3
-#   4        O    P    R     S       F4
-#   5        T    U    V     X       F5
+#   1        B    C    D     E       numpad 1
+#   2        F    G    H     I       numpad 2
+#   3        J    K    L     N       numpad 3
+#   4        O    P    R     S       numpad 4
+#   5        T    U    V     X       numpad 5
 #
 # Every key must stay at the same place on QWERTY and AZERTY. The 20 letters above are the
-# ones that do (A, M, Q, W, Z move, and Y moves on QWERTZ), so key 3 uses F1 to F5.
+# ones that do (A, M, Q, W, Z move, and Y moves on QWERTZ). Key 3 is the player's number on the
+# numpad, which no layout moves: on a computer it shows which pad typed (Windows and Linux only
+# with Num Lock on; the app reads the physical key, so Num Lock does not matter there).
 #
 # The next-turn button (ch57x-3, one key) types Enter: ends the turn of whoever is playing.
 # The app's defaults (Settings > Game > USB keyboard) use these same keys.
@@ -39,7 +41,7 @@ keyboards:
       knobs: 1
       layers:
         - buttons:
-            - ["d", "e", "f1"]
+            - ["d", "e", "numpad1"]
           knobs:
             - ccw: "c"
               press: "enter"
@@ -54,7 +56,7 @@ keyboards:
       knobs: 1
       layers:
         - buttons:
-            - ["h", "i", "f2"]
+            - ["h", "i", "numpad2"]
           knobs:
             - ccw: "g"
               press: "enter"
@@ -69,7 +71,7 @@ keyboards:
       knobs: 1
       layers:
         - buttons:
-            - ["l", "n", "f3"]
+            - ["l", "n", "numpad3"]
           knobs:
             - ccw: "k"
               press: "enter"
@@ -84,7 +86,7 @@ keyboards:
       knobs: 1
       layers:
         - buttons:
-            - ["r", "s", "f4"]
+            - ["r", "s", "numpad4"]
           knobs:
             - ccw: "p"
               press: "enter"
@@ -99,7 +101,7 @@ keyboards:
       knobs: 1
       layers:
         - buttons:
-            - ["v", "x", "f5"]
+            - ["v", "x", "numpad5"]
           knobs:
             - ccw: "u"
               press: "enter"
