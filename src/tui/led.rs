@@ -36,6 +36,8 @@ pub struct LedChoice {
 enum ChoiceKind {
     Mode884x { word: &'static str, colour: bool, white: bool },
     Mode8890(u8),
+    /// Any 8890 mode number, 0 to 255, picked on the page: a value nobody tried may hold an effect.
+    Mode8890Any,
 }
 
 /// The LED modes a model knows, as the tool implements them.
@@ -82,6 +84,11 @@ pub fn choices(model: KeyboardModel) -> Vec<LedChoice> {
                 LedChoice { label: "Mode 3", help: "Off, keys do nothing: the firmware seems to know modes 0 to 2 only.", kind: ChoiceKind::Mode8890(3) },
                 LedChoice { label: "Mode 4", help: "Off, keys do nothing (like mode 3).", kind: ChoiceKind::Mode8890(4) },
                 LedChoice { label: "Mode 5", help: "Off, keys do nothing (like mode 3).", kind: ChoiceKind::Mode8890(5) },
+                LedChoice {
+                    label: "Search modes",
+                    help: "Every value from 0 to 255: Enter sends the number, then moves to the next. ←→ ±1, [ ] ±10.",
+                    kind: ChoiceKind::Mode8890Any,
+                },
             ]
         }
         KeyboardModel::Ch57x_3 => vec![],
@@ -97,12 +104,17 @@ impl LedChoice {
         matches!(self.kind, ChoiceKind::Mode884x { white: true, .. })
     }
 
+    fn picks_number(&self) -> bool {
+        matches!(self.kind, ChoiceKind::Mode8890Any)
+    }
+
     pub fn uses_layer(&self) -> bool {
         matches!(self.kind, ChoiceKind::Mode884x { .. })
     }
 
-    /// Arguments of the `led` command. `layer` is 1-based as shown on screen.
-    pub fn args(&self, colour: &str, layer: u8) -> Vec<String> {
+    /// Arguments of the `led` command. `layer` is 1-based as shown on screen; `number` is
+    /// the value of "Search modes".
+    pub fn args(&self, colour: &str, layer: u8, number: u8) -> Vec<String> {
         match &self.kind {
             ChoiceKind::Mode884x { word, colour: with_colour, .. } => {
                 let mut args = vec![(layer - 1).to_string(), word.to_string()];
@@ -112,6 +124,7 @@ impl LedChoice {
                 args
             }
             ChoiceKind::Mode8890(mode) => vec![mode.to_string()],
+            ChoiceKind::Mode8890Any => vec![number.to_string()],
         }
     }
 }
@@ -130,6 +143,8 @@ pub struct LedPage {
     focus: Focus,
     colour: usize,
     layer: u8,
+    /// The value of "Search modes" (8890): the next mode Enter sends.
+    number: u8,
     status: Line<'static>,
 }
 
@@ -157,6 +172,7 @@ impl LedPage {
             focus,
             colour: 0,
             layer: 1,
+            number: 0,
             status,
         }
     }
@@ -183,6 +199,10 @@ impl LedPage {
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Left | KeyCode::Char('h') if self.picking_number() => self.number = self.number.wrapping_sub(1),
+            KeyCode::Right | KeyCode::Char('l') if self.picking_number() => self.number = self.number.wrapping_add(1),
+            KeyCode::Char('[') if self.picking_number() => self.number = self.number.wrapping_sub(10),
+            KeyCode::Char(']') if self.picking_number() => self.number = self.number.wrapping_add(10),
             KeyCode::Left | KeyCode::Char('h') => self.change_colour(-1),
             KeyCode::Right | KeyCode::Char('l') => self.change_colour(1),
             KeyCode::Char('[') => self.layer = if self.layer == 1 { 3 } else { self.layer - 1 },
@@ -197,6 +217,17 @@ impl LedPage {
             _ => {}
         }
         Outcome::Stay
+    }
+
+    /// After a search mode was sent: the next Enter tries the next number.
+    fn searched(&mut self, address: (u8, u8)) -> Line<'static> {
+        let sent = self.number;
+        self.number = self.number.wrapping_add(1);
+        Line::from(format!("✓ Mode {sent} sent to the keyboard at {}:{}. Look at its LED; Enter tries mode {}.", address.0, address.1, self.number)).green()
+    }
+
+    fn picking_number(&self) -> bool {
+        self.focus == Focus::Choices && self.selected_choice().is_some_and(|c| c.picks_number())
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -244,10 +275,12 @@ impl LedPage {
             return;
         };
         let address = (device.bus, device.address);
-        let args = choice.args(COLORS[self.colour].0, self.layer);
+        let args = choice.args(COLORS[self.colour].0, self.layer, self.number);
         let mut devel = self.devel.clone();
         devel.address = Some(address);
         self.status = match crate::set_led(&devel, self.model(), args.clone()) {
+            // Searching: the next Enter tries the next number.
+            Ok(()) if choice.picks_number() => self.searched(address),
             Ok(()) => Line::from(format!("✓ {} sent to the keyboard at {}:{} (led {}). Look at its LED.", choice.label, address.0, address.1, args.join(" "))).green(),
             Err(err) => Line::from(format!("✗ LED command failed: {err:#}")).red(),
         };
@@ -266,6 +299,10 @@ impl LedPage {
         let mut keys = vec![("↑↓", "choose")];
         if choice.as_ref().is_some_and(LedChoice::uses_colour) {
             keys.push(("←→", "colour"));
+        }
+        if choice.as_ref().is_some_and(LedChoice::picks_number) {
+            keys.push(("←→", "mode ±1"));
+            keys.push(("[ ]", "±10"));
         }
         if choice.as_ref().is_some_and(LedChoice::uses_layer) {
             keys.push(("[ ]", "layer"));
@@ -336,8 +373,12 @@ impl LedPage {
             if choice.uses_layer() {
                 spans.push(Span::raw(format!("  layer {} (on [ ])", self.layer)).dark_gray());
             }
+            if choice.picks_number() {
+                spans.push(Span::raw(format!("  {}", self.number)).bold().fg(ACCENT));
+                spans.push(Span::raw("  (←→ ±1, [ ] ±10)").dark_gray());
+            }
             lines.push(Line::from(spans));
-            lines.push(Line::from(format!("Command: led {}", choice.args(COLORS[self.colour].0, self.layer).join(" "))).dark_gray());
+            lines.push(Line::from(format!("Command: led {}", choice.args(COLORS[self.colour].0, self.layer, self.number).join(" "))).dark_gray());
             if choice.uses_layer() {
                 lines.push(Line::from("Each of the 3 layers keeps its own LED mode.").dark_gray());
             }
@@ -387,11 +428,11 @@ mod tests {
     #[test]
     fn builds_the_led_arguments_the_cli_takes() {
         let k884x = choices(KeyboardModel::Ch57x_1);
-        assert_eq!(k884x[0].args("red", 1), ["0", "off"]);
-        assert_eq!(k884x[1].args("white", 2), ["1", "backlight", "white"]);
-        assert_eq!(k884x[2].args("blue", 3), ["2", "press", "blue"]);
+        assert_eq!(k884x[0].args("red", 1, 6), ["0", "off"]);
+        assert_eq!(k884x[1].args("white", 2, 6), ["1", "backlight", "white"]);
+        assert_eq!(k884x[2].args("blue", 3, 6), ["2", "press", "blue"]);
         let k8890 = choices(KeyboardModel::Ch57x_2);
-        assert_eq!(k8890[1].args("red", 1), ["1"]);
+        assert_eq!(k8890[1].args("red", 1, 6), ["1"]);
         assert!(choices(KeyboardModel::Ch57x_3).is_empty());
     }
 
@@ -403,6 +444,28 @@ mod tests {
         assert!(text.contains("Rainbow chaser"), "{text}");
         page.handle_key(key(KeyCode::Down));
         assert!(screen(&mut page).contains("Command: led 1"));
+    }
+
+    #[test]
+    fn any_mode_number_sends_every_value_from_0_to_255() {
+        let mut page = LedPage::with_devices(DevelOptions::default(), vec![device("ch57x-2", "0x1189", "0x8890")]);
+        let last = page.choices().len() - 1;
+        page.choice_list.select(Some(last));
+        assert!(screen(&mut page).contains("Command: led 0"));
+        page.handle_key(key(KeyCode::Char(']')));
+        page.handle_key(key(KeyCode::Right));
+        assert!(screen(&mut page).contains("Command: led 11"));
+        // Red if the value stops at 0 instead of reaching the top values (200, 255…).
+        for _ in 0..12 {
+            page.handle_key(key(KeyCode::Left));
+        }
+        assert!(screen(&mut page).contains("Command: led 255"), "{}", screen(&mut page));
+        // ←→ change the number here, not the colour, which 8890 modes do not have.
+        assert_eq!(page.colour, 0);
+        // Red if a sent mode does not move the search on: Enter alone walks 255, 0, 1…
+        page.status = page.searched((1, 4));
+        let text = screen(&mut page);
+        assert!(text.contains("Mode 255 sent") && text.contains("Enter tries mode 0") && text.contains("Command: led 0"), "{text}");
     }
 
     #[test]
