@@ -11,6 +11,7 @@
     * [Build it yourself](#build-it-yourself)
 * [Usage](#usage)
     * [Commands and options](#commands-and-options)
+    * [Find the connected keyboard](#find-the-connected-keyboard)
     * [Validate the config file](#validate-the-config-file)
     * [Upload the config to the keyboard](#upload-the-config-to-the-keyboard)
     * [Change LED configuration](#change-led-configuration)
@@ -84,12 +85,38 @@ Install [USBDK](https://github.com/daynix/UsbDk/releases).
 
 ## Usage
 
-1. Connect the keyboard to the computer with a USB cable.
+1. Connect the keyboard to the computer with a USB cable, and check it is seen with `./ch57x-keyboard-tool list`.
 2. Study [available actions](doc/actions.md).
 2. Create a configuration file based on the provided [example-mapping.yaml](example-mapping.yaml).
 3. Validate the configuration file.
 4. Upload the configuration to the keyboard.
 5. Done! 🎉
+
+### Find the connected keyboard
+
+```sh
+./ch57x-keyboard-tool list
+```
+
+Shows every connected keyboard the tool knows: VID:PID, possible `model`, the
+`--address` to pass when several identical keyboards are plugged in, the physical port
+path (which, unlike the address, survives a replug), serial number, HID interfaces and
+the interface used for programming. `--json` prints the same as JSON; `--all` lists
+every USB device, handy for a keyboard with an unknown product ID.
+
+```
+1189:8890  Bus 001 Address 004  model: ch57x-2
+  --address:     1:4
+  port path:     1-1.3
+  manufacturer:  -
+  product:       -
+  serial number: none
+  interface #0:  HID keyboard (boot)  [0x81 in 64B]
+  interface #1:  HID  [0x02 out 64B]
+  interface #2:  HID  [0x83 in 4B]
+  interface #3:  HID mouse (boot)  [0x82 in 4B]
+  ch57x-2: programs through interface #1, endpoint 0x02
+```
 
 ### Create configuration file
 
@@ -225,6 +252,7 @@ Commands and their descriptions:
 
 | Command                | Description                                               |
 | ---------------------- | --------------------------------------------------------- |
+| `list`                 | List connected keyboards (`--json`, `--all`)              |
 | `show-keys`            | Display a list of all supported keys and modifiers        |
 | `validate`             | Validate key mappings config from stdin                   |
 | `upload`               | Upload key mappings from stdin to the device              |
@@ -247,11 +275,15 @@ When reporting an issue, please include diagnostics such as the list of attached
 
 ### How to find and list connected USB devices
 
+On any system: `./ch57x-keyboard-tool list --all --json`.
+
 #### macOS
 
 ```sh
 system_profiler SPUSBDataType
 ```
+
+On macOS 26 and later `SPUSBDataType` prints nothing: use `system_profiler SPUSBHostDataType`.
 
 or
 

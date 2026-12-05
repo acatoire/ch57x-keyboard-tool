@@ -84,6 +84,12 @@ const SUPPORTED_DEVICES: &[(KeyboardModel, u16, u16, u8)] = &[
 ];
 
 impl KeyboardModel {
+    /// Vendor IDs used by the supported keyboards: a device with one of them
+    /// and an unknown product ID is probably a variant worth listing.
+    pub fn is_known_vendor(vendor_id: u16) -> bool {
+        SUPPORTED_DEVICES.iter().any(|(_, vid, _, _)| *vid == vendor_id)
+    }
+
     pub fn supported_vid_pid(self) -> Vec<(u16, u16)> {
         SUPPORTED_DEVICES
             .iter()

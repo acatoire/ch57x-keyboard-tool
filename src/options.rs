@@ -49,6 +49,9 @@ fn parse_address(s: &str) -> std::result::Result<(u8, u8), nom::error::Error<Str
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// List connected keyboards: model, USB address, interfaces
+    List(ListCommand),
+
     /// Show supported keys and modifiers
     ShowKeys,
 
@@ -64,6 +67,17 @@ pub enum Command {
     /// Test LED mode specification without device initialization (hidden command)
     #[command(hide = true)]
     TestLed(TestLedCommand),
+}
+
+#[derive(Parser)]
+pub struct ListCommand {
+    /// List every USB device, not only the known keyboards
+    #[arg(long)]
+    pub all: bool,
+
+    /// Print JSON instead of text
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Parser)]

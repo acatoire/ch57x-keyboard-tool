@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `list` command: connected keyboards with their model, `--address`, port path,
+  serial number and HID interfaces (`--json`, `--all`)
+
 - Add screen brightness and web page media keys (`screenbrightnessup`,
   `screenbrightnessdown`, `webpagehome`, `webpageback`, `webpageforward`)
 

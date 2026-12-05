@@ -1,5 +1,6 @@
 mod config;
 mod keyboard;
+mod list;
 mod options;
 mod parse;
 
@@ -31,6 +32,8 @@ fn main() -> Result<()> {
     let options = Options::parse();
 
     match options.command {
+        Command::List(command) => list::run(&command)?,
+
         Command::ShowKeys => {
             println!("Modifiers: ");
             for m in Modifier::iter() {
