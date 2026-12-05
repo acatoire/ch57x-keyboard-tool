@@ -141,7 +141,14 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   action is checked as you type; `s` saves (and validates), `u` saves and uploads to
   that keyboard only, `n` creates a new mapping, `o` opens another file (e.g. one
   shared by identical pads), `+` / `-` add or remove a layer. A symbol typed as is
-  (`+`, `-`) becomes its key name (`shift-equal`, `minus`), also in files opened.
+  (`+`, `-`) becomes the keypad key (`numpadplus`, `numpadminus`), also in files opened:
+  keypad keys type the same character on every layout, AZERTY included.
+* The pad sends key positions, named after a US QWERTY keyboard; your computer's layout
+  decides what each one types (the `q` position types `a` on AZERTY). Pick your keyboard
+  with `L`: QWERTY or AZERTY, PC or Mac (saved in `--dir/.layout`; on macOS the first
+  guess comes from the current input source). Then type the character you want in a
+  cell (`a`, `cmd-a`, `1`): it is stored as the key that types it, and the grid shows
+  each cell as what it types. The test area reads what arrives with the same layout.
 * A pad cannot be read back, so each upload is recorded in `--dir/.uploaded/`, per
   keyboard. Opening a keyboard compares its mapping with that record: same, or which
   cells differ (in yellow, with what the keyboard holds under the selected cell).

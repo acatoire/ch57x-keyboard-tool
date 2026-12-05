@@ -6,6 +6,7 @@
 
 mod editor;
 mod keytest;
+mod layout;
 mod led;
 mod mapping;
 

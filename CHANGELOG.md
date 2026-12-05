@@ -9,7 +9,9 @@
 - `list` is short by default (one line per keyboard and hub port); `--advanced` gives
   every detail
 - `tui`: LED page with the modes of each model explained; the editor compares the open
-  mapping with the last upload to that keyboard, and turns `+` / `-` into key names
+  mapping with the last upload to that keyboard, and turns `+` / `-` into the keypad keys `numpadplus` / `numpadminus`
+- `tui`: keyboard layout selector (QWERTY / AZERTY, PC / Mac): typed characters are
+  stored as the keys that type them, and cells show what they type
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)

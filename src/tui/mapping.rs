@@ -189,14 +189,57 @@ pub fn check_action(text: &str) -> Result<(), String> {
 /// Key name for what people naturally type: a symbol (`-`, `+`, `=`), optionally
 /// after modifiers (`ctrl-+`), or a common short name (`esc`, `del`).
 /// Names are QWERTY key positions: on AZERTY, `minus` types `)`.
+/// What a typed cell is stored as, with the computer's layout known: a character
+/// becomes the key that types it there (`a` → `q` on AZERTY, `ctrl-a` → `ctrl-q`),
+/// `+` `-` `*` the keypad keys, and the usual aliases their names. `None` when the text
+/// is stored as typed.
+pub fn key_name_typed(text: &str, layout: &super::layout::KeyLayout) -> Option<String> {
+    let text = text.trim();
+    let keypad = |c: char| match c {
+        '+' => Some("numpadplus".to_string()),
+        '-' => Some("numpadminus".to_string()),
+        '*' => Some("numpadasterisk".to_string()),
+        _ => None,
+    };
+    let one = |s: &str| {
+        let mut chars = s.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    };
+    let (mods, last) = if let Some(prefix) = text.strip_suffix("--") {
+        (Some(prefix), "-")
+    } else {
+        match text.rsplit_once('-') {
+            Some((m, l)) if !m.is_empty() && !l.is_empty() => (Some(m), l),
+            _ => (None, text),
+        }
+    };
+    let name = match one(last) {
+        Some(c) => keypad(c).or_else(|| layout.position_for(c)),
+        None => None,
+    };
+    let name = match (mods, name) {
+        (Some(mods), Some(key)) => format!("{}-{key}", mods.to_ascii_lowercase()),
+        (None, Some(key)) => key,
+        _ => return key_name_for(text),
+    };
+    (name != text && name.parse::<Macro>().is_ok()).then_some(name)
+}
+
 pub fn key_name_for(text: &str) -> Option<String> {
     let text = text.trim();
     let symbol = |s: &str| -> Option<&'static str> {
         Some(match s {
-            "-" => "minus",
+            // `+`, `-` and `*` go to the numeric keypad: those keys type the same
+            // character on every layout, where `minus` / `shift-equal` are key
+            // positions that type `)` / `_` on a French Mac.
+            "-" => "numpadminus",
+            "+" => "numpadplus",
+            "*" => "numpadasterisk",
             "_" => "shift-minus",
             "=" => "equal",
-            "+" => "shift-equal",
             "[" => "leftbracket",
             "]" => "rightbracket",
             "\\" => "backslash",
@@ -382,15 +425,32 @@ layers:
     }
 
     #[test]
+    fn stores_typed_characters_as_the_keys_that_type_them() {
+        use super::super::layout::{KeyLayout, Lang, System};
+        let az_mac = KeyLayout { lang: Lang::Azerty, system: System::Mac };
+        let us = KeyLayout { lang: Lang::Qwerty, system: System::Pc };
+        assert_eq!(key_name_typed("a", &az_mac).as_deref(), Some("q"));
+        assert_eq!(key_name_typed("cmd-a", &az_mac).as_deref(), Some("cmd-q"));
+        assert_eq!(key_name_typed("1", &az_mac).as_deref(), Some("shift-1"));
+        assert_eq!(key_name_typed("+", &az_mac).as_deref(), Some("numpadplus"));
+        assert_eq!(key_name_typed("cmd--", &az_mac).as_deref(), Some("cmd-numpadminus"));
+        assert_eq!(key_name_typed("a", &us), None, "already its own key");
+        assert_eq!(key_name_typed("ctrl-!", &us).as_deref(), Some("ctrl-shift-1"));
+        assert_eq!(key_name_typed("volumeup", &az_mac), None);
+        assert_eq!(key_name_typed("esc", &az_mac).as_deref(), Some("escape"));
+    }
+
+    #[test]
     fn suggests_key_names_for_symbols() {
-        assert_eq!(key_name_for("+").as_deref(), Some("shift-equal"));
-        assert_eq!(key_name_for("-").as_deref(), Some("minus"));
-        assert_eq!(key_name_for("ctrl-+").as_deref(), Some("ctrl-shift-equal"));
-        assert_eq!(key_name_for("cmd--").as_deref(), Some("cmd-minus"));
+        // Red if `+` / `-` go back to the QWERTY positions (`shift-equal`, `minus`).
+        assert_eq!(key_name_for("+").as_deref(), Some("numpadplus"));
+        assert_eq!(key_name_for("-").as_deref(), Some("numpadminus"));
+        assert_eq!(key_name_for("ctrl-+").as_deref(), Some("ctrl-numpadplus"));
+        assert_eq!(key_name_for("cmd--").as_deref(), Some("cmd-numpadminus"));
         assert_eq!(key_name_for("ESC").as_deref(), Some("escape"));
         assert_eq!(key_name_for("-g"), None);
         assert_eq!(key_name_for("b"), None, "already a key name: nothing to suggest");
-        assert!(check_action("+").unwrap_err().contains("shift-equal"));
+        assert!(check_action("+").unwrap_err().contains("numpadplus"));
     }
 
     #[test]
@@ -400,8 +460,8 @@ layers:
         config.layers[0].set_cell(1, 2, Some("-".into()));
         config.layers[0].set_cell(0, 0, Some("-g".into()));
         let changed = config.convert_symbols();
-        assert_eq!(changed, vec![("+".to_string(), "shift-equal".to_string()), ("-".to_string(), "minus".to_string())]);
-        assert_eq!(config.layers[0].knobs[0].cw.as_deref(), Some("minus"));
+        assert_eq!(changed, vec![("+".to_string(), "numpadplus".to_string()), ("-".to_string(), "numpadminus".to_string())]);
+        assert_eq!(config.layers[0].knobs[0].cw.as_deref(), Some("numpadminus"));
         assert_eq!(config.layers[0].cell(0, 0), Some("-g"), "no guess for what has no key name");
     }
 

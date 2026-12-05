@@ -11,7 +11,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
 use super::keytest;
-use super::mapping::{EditableConfig, KNOB_PARTS, check_action, key_name_for};
+use super::layout::KeyLayout;
+use super::mapping::{EditableConfig, KNOB_PARTS, check_action, key_name_typed};
 use super::{ACCENT, Feedback, draw_prompt, help_line, title_line};
 use crate::list::ListedDevice;
 use crate::options::DevelOptions;
@@ -76,6 +77,8 @@ pub struct Editor {
     capture_mouse: bool,
     /// The last key was refused because of unsaved changes: pressing it again discards them.
     discard_armed: bool,
+    /// The computer's layout: how typed characters become keys, and how cells are shown.
+    layout: KeyLayout,
 }
 
 struct TestEvent {
@@ -97,7 +100,7 @@ impl Editor {
     pub fn with_devices(devel: DevelOptions, dir: PathBuf, devices: Vec<ListedDevice>) -> Self {
         let mut editor = Self {
             devel,
-            dir,
+            dir: dir.clone(),
             devices: vec![],
             device_list: ListState::default(),
             focus: Focus::Devices,
@@ -107,6 +110,7 @@ impl Editor {
             test: None,
             capture_mouse: false,
             discard_armed: false,
+            layout: KeyLayout::load(&dir),
         };
         editor.set_devices(devices);
         editor
@@ -247,7 +251,7 @@ impl Editor {
 
     /// Records what arrived and finds the cells of the current layer that send it.
     fn record(&mut self, action: String) {
-        let wanted = keytest::normalize(&action);
+        let wanted = keytest::normalize(&action, &self.layout);
         let cells = self
             .doc
             .as_ref()
@@ -255,7 +259,7 @@ impl Editor {
             .map(|layer| {
                 (0..layer.grid_rows())
                     .flat_map(|row| (0..layer.grid_row_len(row)).map(move |col| (row, col)))
-                    .filter(|&(row, col)| layer.cell(row, col).is_some_and(|v| keytest::normalize(v) == wanted))
+                    .filter(|&(row, col)| layer.cell(row, col).is_some_and(|v| keytest::normalize(v, &self.layout) == wanted))
                     .collect()
             })
             .unwrap_or_default();
@@ -277,7 +281,7 @@ impl Editor {
         if self.test.is_some() {
             if key.code == KeyCode::Esc {
                 self.stop_test();
-            } else if let Some(action) = keytest::key_action(key) {
+            } else if let Some(action) = keytest::key_action(key, &self.layout) {
                 self.record(action);
             }
             return Outcome::Stay;
@@ -311,6 +315,13 @@ impl Editor {
             KeyCode::Char('o') => self.start_input(InputKind::OpenPath),
             KeyCode::Char('n') => self.start_input(InputKind::NewLayout),
             KeyCode::Char('t') => self.start_test(),
+            KeyCode::Char('L') => {
+                self.layout = self.layout.next();
+                match self.layout.save(&self.dir) {
+                    Ok(()) => self.info(format!("Your keyboard: {}. Cells show what they type with it; L again to change.", self.layout.label())),
+                    Err(err) => self.error(format!("Layout {} not saved: {err}", self.layout.label())),
+                }
+            }
             _ => match self.focus {
                 Focus::Devices => self.handle_devices_key(key, armed),
                 Focus::Grid => self.handle_grid_key(key),
@@ -419,7 +430,7 @@ impl Editor {
             InputKind::Cell => {
                 let Some(doc) = &self.doc else { return };
                 let Some(config) = &doc.config else { return };
-                config.layers[doc.layer].cell(doc.row, doc.col).unwrap_or_default().to_string()
+                config.layers[doc.layer].cell(doc.row, doc.col).map(|v| self.layout.display(v)).unwrap_or_default()
             }
             InputKind::OpenPath => match &self.doc {
                 Some(doc) => doc.path.display().to_string(),
@@ -459,14 +470,14 @@ impl Editor {
             InputKind::Cell => {
                 let Some(doc) = &mut self.doc else { return };
                 let Some(config) = &mut doc.config else { return };
-                // A symbol typed as is (`+`, `-`) is stored under its key name.
+                // A character is stored as the key that types it with the chosen layout.
                 let typed = input.text.trim().to_string();
-                let converted = check_action(&typed).is_err().then(|| key_name_for(&typed)).flatten();
+                let converted = key_name_typed(&typed, &self.layout);
                 let value = converted.clone().unwrap_or(typed.clone());
                 config.layers[doc.layer].set_cell(doc.row, doc.col, Some(value.clone()));
                 doc.dirty = true;
                 match (converted, check_action(&value)) {
-                    (Some(name), _) => self.info(format!("`{typed}` stored as `{name}` (key names are QWERTY positions). s to save.")),
+                    (Some(name), _) => self.info(format!("`{typed}` stored as key `{name}` (types `{typed}` in {}). s to save.", self.layout.label())),
                     (None, Ok(())) => self.info("Changed. s to save, u to save and upload.".to_string()),
                     (None, Err(err)) => self.error(format!("Kept, but {err}")),
                 }
@@ -578,8 +589,8 @@ impl Editor {
         frame.render_widget(Paragraph::new(self.status.clone()), status);
         let keys: &[(&str, &str)] = match (self.test.is_some(), self.focus) {
             (true, _) => &[("pad keys / knob", "show what arrives"), ("Esc", "stop testing")],
-            (false, Focus::Devices) => &[("↑↓", "keyboard"), ("Tab/Enter", "edit"), ("l", "rescan"), ("n", "new"), ("o", "open file"), ("u", "upload"), ("t", "test"), ("Esc", "home")],
-            (false, Focus::Grid) => &[("arrows", "move"), ("Enter", "edit"), ("Del", "clear"), ("[ ]", "layer"), ("+ -", "layers"), ("s", "save"), ("u", "upload"), ("t", "test"), ("Tab", "keyboards"), ("Esc", "home")],
+            (false, Focus::Devices) => &[("↑↓", "keyboard"), ("Tab/Enter", "edit"), ("l", "rescan"), ("n", "new"), ("o", "open file"), ("u", "upload"), ("t", "test"), ("L", "layout"), ("Esc", "home")],
+            (false, Focus::Grid) => &[("arrows", "move"), ("Enter", "edit"), ("Del", "clear"), ("[ ]", "layer"), ("+ -", "layers"), ("s", "save"), ("u", "upload"), ("t", "test"), ("L", "layout"), ("Tab", "keyboards"), ("Esc", "home")],
         };
         frame.render_widget(help_line(keys), footer);
 
@@ -588,13 +599,14 @@ impl Editor {
                 InputKind::Cell => (
                     "Action",
                     format!(
-                        "{}\nExamples: b, ctrl-c, alt-tab,f4 (sequence), volumeup, click, wheel(-1).\nLeave empty for no action. Every name: Home › 3 Show keys.",
-                        self.cell_name()
+                        "{}\nType the character you want, read with your {} keyboard (L changes it), or a key name.\nExamples: b, ctrl-c, alt-tab,f4 (sequence), volumeup, click, wheel(-1). Every name: Home › 3 Show keys.",
+                        self.cell_name(),
+                        self.layout.label()
                     ),
-                    match (check_action(&input.text), key_name_for(&input.text)) {
-                        (Ok(()), _) if input.text.trim().is_empty() => Feedback::Ok("no action".to_string()),
-                        (Ok(()), _) => Feedback::Ok("valid action".to_string()),
-                        (Err(_), Some(name)) => Feedback::Ok(format!("Enter stores it as `{name}`")),
+                    match (check_action(&input.text), key_name_typed(&input.text, &self.layout)) {
+                        (_, _) if input.text.trim().is_empty() => Feedback::Ok("no action".to_string()),
+                        (_, Some(name)) => Feedback::Ok(format!("Enter stores it as key `{name}`")),
+                        (Ok(()), None) => Feedback::Ok("valid action".to_string()),
                         (Err(err), None) => Feedback::Error(err),
                     },
                 ),
@@ -664,6 +676,8 @@ impl Editor {
                 Span::raw("   orientation ").dark_gray(),
                 Span::raw(config.orientation.clone()),
                 Span::raw(format!("   {}×{} buttons, {} knob(s)", config.rows, config.columns, config.knobs)).dark_gray(),
+                Span::raw("   your keyboard ").dark_gray(),
+                Span::raw(self.layout.label()).fg(ACCENT),
             ]),
             layer_tabs(config.layers.len(), doc.layer),
             on_pad_line(config, doc.on_pad.as_ref()),
@@ -682,7 +696,7 @@ impl Editor {
             for col in 0..layer.grid_row_len(row) {
                 let selected = self.test.is_none() && self.focus == Focus::Grid && row == doc.row && col == doc.col;
                 let hit = self.test.as_ref().and_then(|log| log.first()).is_some_and(|e| e.cells.contains(&(row, col)));
-                spans.push(cell_span(layer.cell(row, col), selected, hit, changed(row, col)));
+                spans.push(cell_span(layer.cell(row, col), &self.layout, selected, hit, changed(row, col)));
                 spans.push(Span::raw(" "));
             }
             if row == layer.buttons.len().saturating_sub(1) && !layer.knobs.is_empty() {
@@ -701,7 +715,18 @@ impl Editor {
         lines.push(Line::default());
         if self.test.is_none() {
             let value = layer.cell(doc.row, doc.col);
-            lines.push(Line::from(vec![Span::raw(self.cell_name()).bold(), Span::raw(": "), Span::raw(value.unwrap_or("(none)").to_string())]));
+            let mut detail = vec![Span::raw(self.cell_name()).bold(), Span::raw(": ")];
+            match value {
+                None => detail.push(Span::raw("(none)")),
+                Some(v) => {
+                    let shown = self.layout.display(v);
+                    detail.push(Span::raw(shown.clone()));
+                    if shown != v {
+                        detail.push(Span::raw(format!("   key `{v}`, types `{shown}` in {}", self.layout.label())).dark_gray());
+                    }
+                }
+            }
+            lines.push(Line::from(detail));
             if let Some(Err(err)) = value.map(check_action) {
                 lines.push(Line::from(format!("✗ {err}")).red());
             }
@@ -709,7 +734,7 @@ impl Editor {
                 let was = on_pad.config.layers.get(doc.layer).and_then(|l| {
                     (doc.row < l.grid_rows() && doc.col < l.grid_row_len(doc.row)).then(|| l.cell(doc.row, doc.col)).flatten()
                 });
-                lines.push(Line::from(format!("On the keyboard: {}", was.unwrap_or("(none)"))).yellow());
+                lines.push(Line::from(format!("On the keyboard: {}", was.map_or("(none)".to_string(), |v| self.layout.display(v)))).yellow());
             }
         }
 
@@ -748,7 +773,7 @@ impl Editor {
         if !media.is_empty() {
             notes.push(Line::from(format!("Media keys never reach a terminal ({}): check the volume or player instead.", media.join(", "))).dark_gray());
         }
-        notes.push(Line::from("Letters are QWERTY positions: on AZERTY, `q` types a, `a` types q, `w`↔`z`, `m` types ,").dark_gray());
+        notes.push(Line::from(format!("Read with your {} keyboard: if letters land on the wrong cells, press Esc then L to change it.", self.layout.label())).dark_gray());
         lines.extend(notes);
         let block = Block::bordered()
             .title(" Test — press the pad's keys, turn its knob · Esc stops ")
@@ -791,11 +816,12 @@ fn ago(time: std::time::SystemTime) -> String {
     }
 }
 
-fn cell_span(value: Option<&str>, selected: bool, hit: bool, changed: bool) -> Span<'static> {
-    let text = match value {
+fn cell_span(value: Option<&str>, layout: &KeyLayout, selected: bool, hit: bool, changed: bool) -> Span<'static> {
+    let shown = value.map(|v| layout.display(v));
+    let text = match &shown {
         None => "·".to_string(),
         Some(v) if v.chars().count() > CELL_WIDTH - 2 => format!("{}…", v.chars().take(CELL_WIDTH - 3).collect::<String>()),
-        Some(v) => v.to_string(),
+        Some(v) => v.clone(),
     };
     let mut style = match value {
         None => Style::new().fg(Color::DarkGray),
@@ -1046,6 +1072,33 @@ mod tests {
     }
 
     #[test]
+    fn azerty_mac_stores_the_key_that_types_the_character_and_shows_the_character() {
+        let dir = temp_dir("azerty");
+        std::fs::write(dir.join(".layout"), "azerty mac\n").unwrap();
+        let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
+        editor.handle_key(key(KeyCode::Char('n')));
+        editor.handle_key(key(KeyCode::Enter));
+        editor.handle_key(key(KeyCode::Enter));
+        typed(&mut editor, "cmd-a");
+        editor.handle_key(key(KeyCode::Enter));
+        let layer = &editor.doc.as_ref().unwrap().config.as_ref().unwrap().layers[0];
+        // Red if the character is stored as typed: `a` is the key that types `q` here.
+        assert_eq!(layer.buttons[0][0].as_deref(), Some("cmd-q"));
+        let text = screen(&mut editor);
+        assert!(text.contains("[     cmd-a      ]"), "the grid shows what it types: {text}");
+        assert!(text.contains("key `cmd-q`, types `cmd-a` in AZERTY · Mac"), "{text}");
+        // Editing again starts from what is shown, and stores the same key.
+        editor.handle_key(key(KeyCode::Enter));
+        editor.handle_key(key(KeyCode::Enter));
+        let layer = &editor.doc.as_ref().unwrap().config.as_ref().unwrap().layers[0];
+        assert_eq!(layer.buttons[0][0].as_deref(), Some("cmd-q"));
+        // L cycles the layout and saves it.
+        editor.handle_key(key(KeyCode::Char('L')));
+        assert_eq!(std::fs::read_to_string(dir.join(".layout")).unwrap(), "qwerty pc\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_typed_symbol_is_stored_under_its_key_name() {
         let dir = temp_dir("symbol");
         let mut editor = Editor::with_devices(DevelOptions::default(), dir.clone(), vec![pad(4, "1-1.3")]);
@@ -1054,10 +1107,10 @@ mod tests {
         editor.handle_key(key(KeyCode::Down));
         editor.handle_key(key(KeyCode::Enter));
         typed(&mut editor, "+");
-        assert!(screen(&mut editor).contains("Enter stores it as `shift-equal`"));
+        assert!(screen(&mut editor).contains("Enter stores it as key `numpadplus`"));
         editor.handle_key(key(KeyCode::Enter));
         let layer = &editor.doc.as_ref().unwrap().config.as_ref().unwrap().layers[0];
-        assert_eq!(layer.knobs[0].ccw.as_deref(), Some("shift-equal"));
+        assert_eq!(layer.knobs[0].ccw.as_deref(), Some("numpadplus"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

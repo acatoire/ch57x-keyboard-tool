@@ -7,8 +7,11 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-/// A key press as an action name (`b`, `ctrl-c`, `shift-f4`, `enter`).
-pub fn key_action(key: KeyEvent) -> Option<String> {
+use super::layout::KeyLayout;
+
+/// A key press as an action name (`b`, `ctrl-c`, `shift-f4`, `enter`). A character
+/// becomes the key that types it on `layout` (`a` on AZERTY → `q`).
+pub fn key_action(key: KeyEvent, layout: &KeyLayout) -> Option<String> {
     let mut modifiers = vec![];
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         modifiers.push("ctrl");
@@ -20,6 +23,16 @@ pub fn key_action(key: KeyEvent) -> Option<String> {
         modifiers.push("win");
     }
     let name = match key.code {
+        KeyCode::Char(c) if layout.position_for(c).is_some() => {
+            let position = layout.position_for(c).unwrap_or_default();
+            match position.strip_prefix("shift-") {
+                Some(key) => {
+                    modifiers.push("shift");
+                    key.to_string()
+                }
+                None => position,
+            }
+        }
         KeyCode::Char(c) => {
             if c.is_ascii_uppercase() {
                 modifiers.push("shift");
@@ -108,7 +121,8 @@ fn char_name(c: char) -> String {
 
 /// Comparable form of an action: lower case, aliases resolved, modifiers sorted.
 /// For a sequence (`a,b`) only its first chord counts: that is what arrives first.
-pub fn normalize(action: &str) -> String {
+/// A keypad key becomes the key that types the same character on `layout`.
+pub fn normalize(action: &str, layout: &KeyLayout) -> String {
     let first = action.trim().to_ascii_lowercase();
     let first = first.split(',').next().unwrap_or_default().trim().to_string();
     let first = match first.as_str() {
@@ -120,6 +134,27 @@ pub fn normalize(action: &str) -> String {
     };
     let mut parts: Vec<String> = first.split('-').map(str::to_string).collect();
     let Some(key) = parts.pop() else { return first };
+    // A keypad key reaches the terminal as the character it types.
+    let typed = match key.as_str() {
+        "numpadplus" => Some('+'),
+        "numpadminus" => Some('-'),
+        "numpadasterisk" => Some('*'),
+        "numpadslash" => Some('/'),
+        "numpaddot" => Some('.'),
+        "numpadequal" => Some('='),
+        k => k.strip_prefix("numpad").and_then(|d| d.parse::<u8>().ok()).filter(|d| *d < 10).map(|d| (b'0' + d) as char),
+    };
+    let key = match typed.and_then(|c| layout.position_for(c)) {
+        Some(position) => match position.strip_prefix("shift-") {
+            Some(rest) => {
+                parts.push("shift".to_string());
+                rest.to_string()
+            }
+            None => position,
+        },
+        None if key == "numpadenter" => "enter".to_string(),
+        None => key,
+    };
     let mut modifiers: Vec<String> = parts
         .into_iter()
         .map(|m| match m.as_str() {
@@ -143,12 +178,16 @@ pub fn is_media(action: &str) -> bool {
         "volumeup", "volumedown", "favorites", "calculator", "screenlock", "webpagehome", "webpageback",
         "webpageforward",
     ];
-    MEDIA.contains(&normalize(action).as_str())
+    MEDIA.contains(&normalize(action, &KeyLayout::default()).as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::layout::{Lang, System};
+
+    const US: KeyLayout = KeyLayout { lang: Lang::Qwerty, system: System::Pc };
+    const AZ_MAC: KeyLayout = KeyLayout { lang: Lang::Azerty, system: System::Mac };
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -156,21 +195,38 @@ mod tests {
 
     #[test]
     fn names_key_presses_like_the_mapping_does() {
-        assert_eq!(key_action(key(KeyCode::Char('b'), KeyModifiers::NONE)).unwrap(), "b");
-        assert_eq!(key_action(key(KeyCode::Char('c'), KeyModifiers::CONTROL)).unwrap(), "ctrl-c");
-        assert_eq!(key_action(key(KeyCode::Char('B'), KeyModifiers::SHIFT)).unwrap(), "shift-b");
-        assert_eq!(key_action(key(KeyCode::Char(' '), KeyModifiers::NONE)).unwrap(), "space");
-        assert_eq!(key_action(key(KeyCode::F(4), KeyModifiers::ALT)).unwrap(), "alt-f4");
-        assert_eq!(key_action(key(KeyCode::Enter, KeyModifiers::NONE)).unwrap(), "enter");
+        assert_eq!(key_action(key(KeyCode::Char('b'), KeyModifiers::NONE), &US).unwrap(), "b");
+        assert_eq!(key_action(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &US).unwrap(), "ctrl-c");
+        assert_eq!(key_action(key(KeyCode::Char('B'), KeyModifiers::SHIFT), &US).unwrap(), "shift-b");
+        assert_eq!(key_action(key(KeyCode::Char(' '), KeyModifiers::NONE), &US).unwrap(), "space");
+        assert_eq!(key_action(key(KeyCode::F(4), KeyModifiers::ALT), &US).unwrap(), "alt-f4");
+        assert_eq!(key_action(key(KeyCode::Enter, KeyModifiers::NONE), &US).unwrap(), "enter");
     }
 
     #[test]
     fn matches_whatever_order_and_alias_the_mapping_uses() {
-        assert_eq!(normalize("Shift-Ctrl-A"), normalize("ctrl-shift-a"));
-        assert_eq!(normalize("opt-tab"), "alt-tab");
-        assert_eq!(normalize("cmd-c"), normalize("win-c"));
-        assert_eq!(normalize("ctrl-a,ctrl-b"), "ctrl-a");
-        assert_eq!(normalize(&key_action(key(KeyCode::Char('c'), KeyModifiers::CONTROL)).unwrap()), normalize("ctrl-c"));
+        assert_eq!(normalize("Shift-Ctrl-A", &US), normalize("ctrl-shift-a", &US));
+        assert_eq!(normalize("opt-tab", &US), "alt-tab");
+        assert_eq!(normalize("cmd-c", &US), normalize("win-c", &US));
+        assert_eq!(normalize("ctrl-a,ctrl-b", &US), "ctrl-a");
+        // The keypad arrives as the characters it types.
+        let plus = KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT);
+        assert_eq!(normalize(&key_action(plus, &US).unwrap(), &US), normalize("numpadplus", &US));
+        assert_eq!(normalize(&key_action(key(KeyCode::Char('-'), KeyModifiers::NONE), &US).unwrap(), &US), normalize("numpadminus", &US));
+        assert_eq!(normalize("numpad7", &US), "7");
+        assert_eq!(normalize(&key_action(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &US).unwrap(), &US), normalize("ctrl-c", &US));
+    }
+
+    #[test]
+    fn reads_what_arrives_with_the_chosen_layout() {
+        // On a French Mac, pressing the pad's `q` key types `a`: it matches the cell `q`.
+        assert_eq!(key_action(key(KeyCode::Char('a'), KeyModifiers::NONE), &AZ_MAC).unwrap(), "q");
+        assert_eq!(key_action(key(KeyCode::Char('a'), KeyModifiers::SUPER), &AZ_MAC).unwrap(), "win-q");
+        assert_eq!(key_action(key(KeyCode::Char('1'), KeyModifiers::SHIFT), &AZ_MAC).unwrap(), "shift-1");
+        // `numpadplus` types `+`, which a French Mac types with shift and `slash`.
+        let plus = key_action(key(KeyCode::Char('+'), KeyModifiers::SHIFT), &AZ_MAC).unwrap();
+        assert_eq!(normalize(&plus, &AZ_MAC), normalize("numpadplus", &AZ_MAC));
+        assert_eq!(normalize("numpadplus", &AZ_MAC), "shift-slash");
     }
 
     #[test]
