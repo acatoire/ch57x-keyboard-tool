@@ -249,7 +249,9 @@ Backlight additionally supports *white*.
 
 #### 0x8890
 
-Set the LED to the first mode (likely "Steady on")
+The LED effects are fixed in the firmware: the command only sends the mode number (one byte).
+Seen on our pads: `1` lights a random colour on each key press then fades, `2` is an always-on
+rainbow chaser, `3` to `5` turn the LED off. Other numbers are not known to do anything.
 
 ```sh
 ./ch57x-keyboard-tool led 1

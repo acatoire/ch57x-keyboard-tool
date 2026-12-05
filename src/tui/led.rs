@@ -65,14 +65,24 @@ pub fn choices(model: KeyboardModel) -> Vec<LedChoice> {
             },
         ],
         KeyboardModel::Ch57x_2 => {
-            let mut list = vec![
-                LedChoice { label: "Mode 0", help: "Probably off. Not confirmed by the tool.", kind: ChoiceKind::Mode8890(0) },
-                LedChoice { label: "Mode 1", help: "Steady on: the only mode the tool documents.", kind: ChoiceKind::Mode8890(1) },
-            ];
-            for (n, label) in [(2, "Mode 2"), (3, "Mode 3"), (4, "Mode 4"), (5, "Mode 5")] {
-                list.push(LedChoice { label, help: "Unknown effect: try it and note what the LED does.", kind: ChoiceKind::Mode8890(n) });
-            }
-            list
+            // Effects seen on two 1189:8890 pads (2026-12-05). The protocol sends only the mode
+            // number: the effects are fixed in the pad's firmware and cannot be changed.
+            vec![
+                LedChoice { label: "Mode 0", help: "Probably off. Not checked yet.", kind: ChoiceKind::Mode8890(0) },
+                LedChoice {
+                    label: "Mode 1",
+                    help: "Reacts to keys: a key lights a random colour, which changes on release, blinks, then goes out.",
+                    kind: ChoiceKind::Mode8890(1),
+                },
+                LedChoice {
+                    label: "Mode 2",
+                    help: "Rainbow chaser, always on (green, red, blue, purple…); keys do not change it.",
+                    kind: ChoiceKind::Mode8890(2),
+                },
+                LedChoice { label: "Mode 3", help: "Off, keys do nothing: the firmware seems to know modes 0 to 2 only.", kind: ChoiceKind::Mode8890(3) },
+                LedChoice { label: "Mode 4", help: "Off, keys do nothing (like mode 3).", kind: ChoiceKind::Mode8890(4) },
+                LedChoice { label: "Mode 5", help: "Off, keys do nothing (like mode 3).", kind: ChoiceKind::Mode8890(5) },
+            ]
         }
         KeyboardModel::Ch57x_3 => vec![],
     }
@@ -389,8 +399,8 @@ mod tests {
     fn explains_each_mode_of_the_selected_keyboard() {
         let mut page = LedPage::with_devices(DevelOptions::default(), vec![device("ch57x-2", "0x1189", "0x8890")]);
         let text = screen(&mut page);
-        assert!(text.contains("Steady on"), "{text}");
-        assert!(text.contains("Unknown effect"), "{text}");
+        assert!(text.contains("Reacts to keys"), "{text}");
+        assert!(text.contains("Rainbow chaser"), "{text}");
         page.handle_key(key(KeyCode::Down));
         assert!(screen(&mut page).contains("Command: led 1"));
     }
