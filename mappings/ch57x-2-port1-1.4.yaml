@@ -1,0 +1,13 @@
+model: ch57x-2
+orientation: normal
+rows: 1
+columns: 3
+knobs: 1
+
+layers:
+  - buttons:
+      - ["q", "b", "c"]
+    knobs:
+      - ccw: "numpadplus"
+        press: "g"
+        cw: "numpadminus"
