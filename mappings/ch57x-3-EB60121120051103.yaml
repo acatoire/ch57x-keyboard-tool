@@ -1,0 +1,9 @@
+model: ch57x-3
+orientation: normal
+rows: 1
+columns: 1
+knobs: 0
+layers:
+  - buttons:
+      - ["enter"]
+    knobs: []
