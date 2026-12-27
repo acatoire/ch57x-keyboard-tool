@@ -25,6 +25,10 @@ use crate::options::DevelOptions;
 pub struct SystemFile {
     #[serde(default)]
     pub name: Option<String>,
+    /// LED setting sent to every keyboard after its mapping: `off`, `press` or
+    /// `press <colour>`. A keyboard's own `led` replaces it. None: the LEDs are left alone.
+    #[serde(default)]
+    pub led: Option<String>,
     pub keyboards: Vec<SystemEntry>,
 }
 
@@ -35,6 +39,9 @@ pub struct SystemEntry {
     pub port: Option<String>,
     #[serde(default)]
     pub serial: Option<String>,
+    /// This keyboard's LED setting, instead of the file's.
+    #[serde(default)]
+    pub led: Option<String>,
     pub mapping: EditableConfig,
 }
 
@@ -79,12 +86,18 @@ impl SystemFile {
         if let Some(name) = &self.name {
             out += &format!("name: {}\n", quote(name));
         }
+        if let Some(led) = &self.led {
+            out += &format!("led: {}\n", quote(led));
+        }
         out += "keyboards:\n";
         for entry in &self.keyboards {
             out += &format!("  - name: {}\n", quote(&entry.name));
             match &entry.serial {
                 Some(serial) => out += &format!("    serial: {}\n", quote(serial)),
                 None => out += &format!("    port: {}\n", entry.port.as_deref().map_or("null".to_string(), quote)),
+            }
+            if let Some(led) = &entry.led {
+                out += &format!("    led: {}\n", quote(led));
             }
             out += "    mapping:\n";
             for line in entry.mapping.to_yaml().lines() {
@@ -126,6 +139,33 @@ pub fn sends(mapping: &EditableConfig) -> String {
         return layers.concat();
     }
     layers.iter().enumerate().map(|(i, layer)| format!("layer {}: {layer}", i + 1)).collect::<Vec<_>>().join("  |  ")
+}
+
+/// Colours of the ch57x-1 key LEDs.
+const LED_COLOURS: [&str; 7] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple"];
+
+/// The `led` commands that give a keyboard of `model` the LED `setting` of a system file.
+/// The models do not have the same LEDs, so one setting is translated for each:
+/// - ch57x-1: `off`, or `press <colour>` (the pressed key lights up), on its three layers;
+/// - ch57x-2: its firmware modes, 3 (off) and 1 (a random colour on each press, the only
+///   reaction to keys it has: the colour of the setting is not used);
+/// - ch57x-3 and the tezuo button: no LED the tool can set, so no command.
+pub fn led_commands(setting: &str, model: &str) -> Result<Vec<Vec<String>>, String> {
+    let words: Vec<&str> = setting.split_whitespace().collect();
+    let colour = match words.as_slice() {
+        ["off"] => None,
+        ["press"] => Some("green"),
+        ["press", colour] if LED_COLOURS.contains(colour) => Some(*colour),
+        ["press", colour] => return Err(format!("led: unknown colour {colour:?} (one of {})", LED_COLOURS.join(", "))),
+        _ => return Err(format!("led: {setting:?} is not off, press or press <colour>")),
+    };
+    Ok(match (model, colour) {
+        ("ch57x-1", None) => (0..3).map(|layer| vec![layer.to_string(), "off".to_string()]).collect(),
+        ("ch57x-1", Some(colour)) => (0..3).map(|layer| vec![layer.to_string(), "press".to_string(), colour.to_string()]).collect(),
+        ("ch57x-2", None) => vec![vec!["3".to_string()]],
+        ("ch57x-2", Some(_)) => vec![vec!["1".to_string()]],
+        _ => vec![],
+    })
 }
 
 /// Where the last opened system file is remembered, for the home page prompt.
@@ -308,6 +348,38 @@ impl SystemPage {
         }
     }
 
+    /// The LED setting of an entry: its own, else the file's.
+    fn led_of<'a>(file: &'a SystemFile, entry: &'a SystemEntry) -> Option<&'a str> {
+        entry.led.as_deref().or(file.led.as_deref())
+    }
+
+    /// Uploads the entry's mapping to `device`, then sets its LEDs when the file asks.
+    /// A mapping that went through with LEDs that did not is an error: the keyboard is
+    /// not as the file describes it.
+    fn upload_entry(&self, file: &SystemFile, entry: &SystemEntry, device: &ListedDevice) -> Result<String, String> {
+        let at = format!("{}:{}", device.bus, device.address);
+        let uploaded = match upload_mapping(&self.devel, &self.dir, device, &entry.mapping) {
+            Ok(Uploaded { model, recorded: Ok(()) }) => (format!("uploaded to the {model} at {at}"), model),
+            Ok(Uploaded { model, recorded: Err(err) }) => (format!("uploaded to the {model} at {at}, not recorded: {err:#}"), model),
+            Err(err) => return Err(format!("upload to {at} failed: {err:#}")),
+        };
+        let (text, model) = uploaded;
+        let Some(setting) = Self::led_of(file, entry) else { return Ok(text) };
+        let commands = led_commands(setting, &model)?;
+        if commands.is_empty() {
+            return Ok(format!("{text}, no LED to set on this model"));
+        }
+        let mut devel = self.devel.clone();
+        devel.address = Some((device.bus, device.address));
+        for args in commands {
+            let sent = args.join(" ");
+            if let Err(err) = crate::set_led(&devel, model.parse().ok(), args) {
+                return Err(format!("{text}, but its LED is not set (led {sent}): {err:#}"));
+            }
+        }
+        Ok(format!("{text}, LED {setting}"))
+    }
+
     /// Why this entry cannot be uploaded to `device`, if it cannot.
     fn refusal(&self, index: usize, device: &ListedDevice) -> Option<String> {
         let file = self.file.as_ref()?;
@@ -321,6 +393,9 @@ impl SystemPage {
         {
             let plugged = device.models.first().map_or("unknown", |m| m.model.as_str());
             return Some(format!("the mapping is for {model}, the keyboard is a {plugged}"));
+        }
+        if let Some(Err(problem)) = Self::led_of(file, entry).map(|led| led_commands(led, "")) {
+            return Some(problem);
         }
         if let Some(problem) = entry.mapping.first_invalid() {
             return Some(problem);
@@ -337,14 +412,9 @@ impl SystemPage {
                 missing += 1;
                 continue;
             };
-            let at = format!("{}:{}", device.bus, device.address);
             let result = match self.refusal(index, &device) {
                 Some(reason) => Err(format!("not uploaded: {reason}")),
-                None => match upload_mapping(&self.devel, &self.dir, &device, &file.keyboards[index].mapping) {
-                    Ok(Uploaded { model, recorded: Ok(()) }) => Ok(format!("uploaded to the {model} at {at}")),
-                    Ok(Uploaded { model, recorded: Err(err) }) => Ok(format!("uploaded to the {model} at {at}, not recorded: {err:#}")),
-                    Err(err) => Err(format!("upload to {at} failed: {err:#}")),
-                },
+                None => self.upload_entry(&file, &file.keyboards[index], &device),
             };
             match &result {
                 Ok(_) => uploaded += 1,
@@ -526,14 +596,9 @@ impl SystemPage {
                 }
                 let Some(file) = &self.file else { return };
                 let entry = &file.keyboards[index];
-                let at = format!("{}:{}", device.bus, device.address);
                 let result = match self.one_by_one_refusal(entry, &device) {
                     Some(reason) => Err(format!("not uploaded: {reason}")),
-                    None => match upload_mapping(&self.devel, &self.dir, &device, &entry.mapping) {
-                        Ok(Uploaded { model, recorded: Ok(()) }) => Ok(format!("uploaded to the {model} at {at}")),
-                        Ok(Uploaded { model, recorded: Err(err) }) => Ok(format!("uploaded to the {model} at {at}, not recorded: {err:#}")),
-                        Err(err) => Err(format!("upload to {at} failed: {err:#}")),
-                    },
+                    None => self.upload_entry(file, entry, &device),
                 };
                 let ok = result.is_ok();
                 self.results[index] = Some(result);
@@ -560,6 +625,9 @@ impl SystemPage {
         {
             let plugged = device.models.first().map_or("unknown", |m| m.model.as_str());
             return Some(format!("the mapping is for {model}, the keyboard is a {plugged}"));
+        }
+        if let Some(Err(problem)) = self.file.as_ref().and_then(|file| Self::led_of(file, entry)).map(|led| led_commands(led, "")) {
+            return Some(problem);
         }
         entry.mapping.first_invalid()
     }
@@ -734,7 +802,8 @@ impl SystemPage {
                         None => vec![Span::raw("  ○ not plugged in").dark_gray()],
                     };
                     let mut lines = vec![first, Line::from(std::mem::take(&mut second))];
-                    lines.push(Line::from(format!("    sends  {}", sends(&entry.mapping))));
+                    let led = Self::led_of(file, entry).map_or(String::new(), |led| format!("   led {led}"));
+                    lines.push(Line::from(format!("    sends  {}{led}", sends(&entry.mapping))));
                     if let Some(result) = &self.results[i] {
                         lines.push(Line::from(match result {
                             Ok(text) => Span::raw(format!("  ✓ {text}")).green(),
@@ -1214,5 +1283,108 @@ keyboards:
         page.devices = vec![];
         page.tick();
         assert!(screen(&mut page).contains("One by one, 3/3: plug in Player 3's keyboard"));
+    }
+
+    #[test]
+    fn one_led_setting_becomes_the_commands_of_each_model() {
+        // Red if a ch57x-2 got the ch57x-1 words (its firmware only takes a mode number),
+        // if "off" used the unchecked mode 0 instead of 3, or if a ch57x-1 kept the LEDs of
+        // its other two layers.
+        let words = |commands: Vec<Vec<String>>| commands.iter().map(|c| c.join(" ")).collect::<Vec<_>>();
+        assert_eq!(words(led_commands("off", "ch57x-1").unwrap()), ["0 off", "1 off", "2 off"]);
+        assert_eq!(words(led_commands("press blue", "ch57x-1").unwrap()), ["0 press blue", "1 press blue", "2 press blue"]);
+        assert_eq!(words(led_commands("press", "ch57x-1").unwrap()), ["0 press green", "1 press green", "2 press green"]);
+        assert_eq!(words(led_commands("off", "ch57x-2").unwrap()), ["3"]);
+        assert_eq!(words(led_commands("press blue", "ch57x-2").unwrap()), ["1"]);
+        assert!(led_commands("off", "ch57x-3").unwrap().is_empty());
+        assert!(led_commands("off", "tezuo").unwrap().is_empty());
+        assert!(led_commands("press white", "ch57x-1").unwrap_err().contains("unknown colour"));
+        assert!(led_commands("blink", "ch57x-1").unwrap_err().contains("not off, press"));
+    }
+
+    const LED_SYSTEM: &str = r#"name: Leds
+led: off
+keyboards:
+  - name: Player 1
+    port: "1-1.2"
+    mapping:
+      rows: 1
+      columns: 1
+      knobs: 0
+      layers:
+        - buttons: [["d"]]
+  - name: Player 2
+    port: "1-1.4"
+    led: "press red"
+    mapping:
+      rows: 1
+      columns: 1
+      knobs: 0
+      layers:
+        - buttons: [["h"]]
+  - name: Player 3
+    port: "1-1.5"
+    led: sparkle
+    mapping:
+      rows: 1
+      columns: 1
+      knobs: 0
+      layers:
+        - buttons: [["l"]]
+"#;
+
+    fn led_setup(name: &str, devices: Vec<ListedDevice>) -> (SystemPage, PathBuf) {
+        let (_, dir) = setup(name, vec![]);
+        let path = dir.join("leds.yaml");
+        std::fs::write(&path, LED_SYSTEM).unwrap();
+        (SystemPage::with_devices(DevelOptions::default(), dir, path.clone(), devices), path)
+    }
+
+    #[test]
+    fn a_keyboard_takes_the_led_setting_of_the_file_unless_it_has_its_own() {
+        // Red if a keyboard's own `led` did not replace the file's, or if the page did
+        // not show which LED setting an upload will send.
+        let (mut page, _) = led_setup("led-show", vec![]);
+        let text = screen(&mut page);
+        assert!(line_with(&text, "keys d").contains("led off"), "{text}");
+        assert!(line_with(&text, "keys h").contains("led press red"), "{text}");
+    }
+
+    #[test]
+    fn an_unknown_led_setting_is_refused_before_anything_is_uploaded() {
+        // Red if the mapping were uploaded first: the keyboard would be half configured.
+        let (mut page, _) = led_setup("led-refuse", vec![pad(250, "1-1.5")]);
+        page.handle_key(key(KeyCode::Char('u')));
+        let text = screen(&mut page);
+        assert!(text.contains("not uploaded: led: \"sparkle\" is not off, press or press <colour>"), "{text}");
+        assert!(!text.contains("1:250 failed"), "{text}");
+    }
+
+    #[test]
+    fn assigning_a_keyboard_keeps_the_led_settings_in_the_file() {
+        // Red if `save` dropped `led`: assigning a port would silently turn the setting off.
+        let (mut page, path) = led_setup("led-save", vec![pad(250, "1-9.9")]);
+        page.handle_key(key(KeyCode::Char('a')));
+        page.handle_key(key(KeyCode::Enter));
+        let (file, _) = SystemFile::load(&path).unwrap();
+        assert_eq!(file.led.as_deref(), Some("off"));
+        assert_eq!(file.keyboards[0].port.as_deref(), Some("1-9.9"));
+        assert_eq!(file.keyboards[1].led.as_deref(), Some("press red"));
+    }
+
+    #[test]
+    fn the_two_mythic_keys_samples_differ_only_by_their_leds() {
+        // Red if one sample's keys were changed and not the other's.
+        let off: SystemFile = serde_yaml::from_str(include_str!("../../samples/mythic-keys.yaml")).unwrap();
+        let press: SystemFile = serde_yaml::from_str(include_str!("../../samples/mythic-keys-led-press.yaml")).unwrap();
+        assert_eq!(off.led.as_deref(), Some("off"));
+        assert_eq!(off.keyboards.len(), press.keyboards.len());
+        for (a, b) in off.keyboards.iter().zip(&press.keyboards) {
+            assert_eq!((&a.name, &a.mapping), (&b.name, &b.mapping));
+            assert!(a.led.is_none(), "{}", a.name);
+            let led = b.led.as_deref().or(press.led.as_deref()).unwrap_or_else(|| panic!("{} has no led", b.name));
+            assert!(led.starts_with("press"), "{}: {led}", b.name);
+            b.mapping.validate().unwrap_or_else(|e| panic!("{}: {e:#}", b.name));
+        }
     }
 }

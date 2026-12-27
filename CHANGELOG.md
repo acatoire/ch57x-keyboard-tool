@@ -20,6 +20,8 @@
 - `tui`: system page: `o` programs the keyboards one by one (plug one in, it is uploaded,
   unplug it, next), whatever their port or serial number; each keyboard's line shows what
   its mapping sends
+- `tui`: system page: `led: off` / `led: press [colour]` in a system file, for all keyboards
+  or one, sent after each mapping and translated for each model
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)

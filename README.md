@@ -177,7 +177,17 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   unplugged, then asks for the next (`s` skips a keyboard, `Esc` stops, `S` retries with
   sudo an upload refused for permissions). This mode reads
   neither `port` nor `serial` and writes nothing to the file, so it works from any
-  computer or hub, and for pads that report the same serial number. The last file opened is
+  computer or hub, and for pads that report the same serial number.
+  A system file can also set the LEDs, sent to each keyboard right after its mapping:
+  `led: off` or `led: press` at the top of the file for every keyboard, and `led:` under a
+  keyboard for that one (`led: press red`). The setting is translated for each model:
+  on a ch57x-1, off or the pressed key lit in the colour (red, orange, yellow, green, cyan,
+  blue, purple; green when none is given), on its three layers; on a ch57x-2, firmware mode 3
+  (off) or 1 (a random colour on each press, the colour is not used); nothing on a ch57x-3
+  or the tezuo button. Without `led`, the LEDs are left as they are. Two samples:
+  [`samples/mythic-keys.yaml`](samples/mythic-keys.yaml) (LEDs off) and
+  [`samples/mythic-keys-led-press.yaml`](samples/mythic-keys-led-press.yaml) (lit on
+  press, one colour per player). A keyboard uploaded with sudo keeps its LEDs. The last file opened is
   remembered in `--dir/.system`.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 
