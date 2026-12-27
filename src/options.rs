@@ -64,6 +64,9 @@ pub enum Command {
     /// Upload key mappings from stdin to device
     Upload(ConfigParams),
 
+    /// Print the mapping a keyboard holds, as a config file (tezuo button only)
+    Read,
+
     /// Select LED backlight mode
     Led(LedCommand),
 

@@ -439,7 +439,7 @@ impl App {
             devel.address = Some(parse_address(address)?);
         }
         let config = load_config_file(&path)?;
-        let model = crate::upload(&devel, config)?;
+        let model = crate::upload(&devel, config)?.model;
         Ok(format!("{} uploaded to the {model} keyboard 🎉", path.display()))
     }
 

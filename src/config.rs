@@ -66,6 +66,8 @@ pub enum KeyboardModel {
     Ch57x_1,
     Ch57x_2,
     Ch57x_3,
+    /// One-key TEZUO button: not a ch57x, see `crate::tezuo`.
+    Tezuo,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -81,13 +83,16 @@ const SUPPORTED_DEVICES: &[(KeyboardModel, u16, u16, u8)] = &[
     (KeyboardModel::Ch57x_1, 0x514c, 0x8851, 0x02),
     (KeyboardModel::Ch57x_2, 0x1189, 0x8890, 0x02),
     (KeyboardModel::Ch57x_3, 0x514c, 0x8850, 0x04),
+    // Programmed with HID feature reports: no endpoint.
+    (KeyboardModel::Tezuo, crate::tezuo::VENDOR_ID, crate::tezuo::PRODUCT_ID, 0),
 ];
 
 impl KeyboardModel {
     /// Vendor IDs used by the supported keyboards: a device with one of them
-    /// and an unknown product ID is probably a variant worth listing.
+    /// and an unknown product ID is probably a variant worth listing. Not true of the
+    /// tezuo button's: 0x1209 (pid.codes) is shared by many unrelated projects.
     pub fn is_known_vendor(vendor_id: u16) -> bool {
-        SUPPORTED_DEVICES.iter().any(|(_, vid, _, _)| *vid == vendor_id)
+        SUPPORTED_DEVICES.iter().any(|(model, vid, _, _)| *vid == vendor_id && *model != KeyboardModel::Tezuo)
     }
 
     pub fn supported_vid_pid(self) -> Vec<(u16, u16)> {

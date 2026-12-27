@@ -4,6 +4,7 @@ mod keyboard;
 mod list;
 mod options;
 mod parse;
+mod tezuo;
 mod tui;
 
 use std::io::{BufReader, Read, StdinLock};
@@ -43,7 +44,11 @@ fn main() -> Result<()> {
         Command::Validate(params) => {
             let config: Config = load_config(&params)
                 .context("load mapping config")?;
-            let _ = config.render().context("render mappings config")?;
+            let model = config.model;
+            let layers = config.render().context("render mappings config")?;
+            if model == Some(KeyboardModel::Tezuo) {
+                tezuo::validate(&layers).context("check mapping for the tezuo button")?;
+            }
             println!("config is valid 👌")
         }
 
@@ -51,12 +56,22 @@ fn main() -> Result<()> {
             let config: Config = load_config(&params)
                 .context("load mapping config")?;
             let configured_model = config.model;
-            let model = upload(&options.devel_options, config)?;
+            let Uploaded { model, previous } = upload(&options.devel_options, config)?;
+            if let Some(path) = previous {
+                println!("Uploaded and checked. Previous configuration saved to {}", path.display());
+            }
             if configured_model.is_none() {
                 eprintln!(
                     "⚠️ Configuration file does not specify `model`. This field will be required in a future version. Add `model: {model}`."
                 );
             }
+        }
+
+        Command::Read => {
+            let (_, _, info) = find_device(&options.devel_options, Some(KeyboardModel::Tezuo))
+                .context("find a keyboard that can be read (only the tezuo button can)")?;
+            debug!("reading {}", info.model);
+            print!("{}", tezuo::read()?);
         }
 
         Command::Led(LedCommand { model, args }) => {
@@ -112,11 +127,24 @@ pub(crate) fn show_keys_text() -> String {
     out
 }
 
-/// Renders the config and writes it to the device. Returns the model used.
-pub(crate) fn upload(devel_options: &DevelOptions, config: Config) -> Result<KeyboardModel> {
+/// Result of an upload.
+pub(crate) struct Uploaded {
+    pub model: KeyboardModel,
+    /// Where the configuration that was replaced is saved, for keyboards that can be read.
+    pub previous: Option<std::path::PathBuf>,
+}
+
+/// Renders the config and writes it to the device.
+pub(crate) fn upload(devel_options: &DevelOptions, config: Config) -> Result<Uploaded> {
     let configured_model = config.model;
     let (buttons, knobs) = (config.rows * config.columns, config.knobs);
     let layers = config.render().context("render mapping config")?;
+
+    let (_, _, info) = find_device(devel_options, configured_model).context("find USB device")?;
+    if info.model == KeyboardModel::Tezuo {
+        let previous = tezuo::upload(&layers)?;
+        return Ok(Uploaded { model: info.model, previous: Some(previous) });
+    }
 
     let (handle, endpoint, model) = open_device(devel_options, configured_model)?;
     let keyboard = create_driver(model, buttons, knobs)?;
@@ -147,7 +175,7 @@ pub(crate) fn upload(devel_options: &DevelOptions, config: Config) -> Result<Key
 
     // Send all accumulated data to device
     send_to_device(&handle, endpoint, &output)?;
-    Ok(model)
+    Ok(Uploaded { model, previous: None })
 }
 
 /// Sends an LED command (`args` as given after `led` on the command line).
@@ -241,6 +269,7 @@ fn open_device(
 ) -> Result<(DeviceHandle<Context>, u8, KeyboardModel)> {
     // Find USB device based on the configured model or product id
     let (device, desc, info) = find_device(devel_options, configured_model).context("find USB device")?;
+    ensure!(info.model != KeyboardModel::Tezuo, "the tezuo button has no LED to set");
 
     ensure!(
         desc.num_configurations() == 1,
@@ -278,6 +307,7 @@ fn create_driver(model: KeyboardModel, buttons: u8, knobs: u8) -> Result<Box<dyn
         KeyboardModel::Ch57x_3 => {
             Box::new(k8850_4x4::Keyboard8850_4x4::new())
         }
+        KeyboardModel::Tezuo => anyhow::bail!("this command does not support the tezuo button"),
     };
     Ok(keyboard)
 }

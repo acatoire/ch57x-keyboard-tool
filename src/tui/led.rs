@@ -91,7 +91,7 @@ pub fn choices(model: KeyboardModel) -> Vec<LedChoice> {
                 },
             ]
         }
-        KeyboardModel::Ch57x_3 => vec![],
+        KeyboardModel::Ch57x_3 | KeyboardModel::Tezuo => vec![],
     }
 }
 
