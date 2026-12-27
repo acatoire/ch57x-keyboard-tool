@@ -17,6 +17,13 @@
   stored as the keys that type them, and cells show what they type
 - `tui`: system page: one file for several keyboards (name, port or serial, mapping),
   every plugged one uploaded at once, unclaimed pads assigned from the page
+- `tui`: system page: `o` programs the keyboards one by one (plug one in, it is uploaded,
+  unplug it, next), whatever their port or serial number; each keyboard's line shows what
+  its mapping sends
+- `tui`: system page: `led: off` / `led: press [colour]` in a system file, for all keyboards
+  or one, sent after each mapping and translated for each model
+- `tui`: system page: a keyboard that restarts after an upload or an LED command (ch57x-1
+  `514c:8851`) is found again by its port; the one-by-one mode lists each step as it is done
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)

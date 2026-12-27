@@ -2,7 +2,7 @@
 # Five mini keyboards (one per player) and a one-key "next turn" button, on one USB hub
 # plugged into the phone or tablet that runs the game.
 #
-# Each player's pad (ch57x-2: 3 keys and a knob):
+# Each player's pad (3 keys and a knob; a ch57x-1 or a ch57x-2, so its mapping names no model):
 #
 #   knob right   life +1
 #   knob left    life -1
@@ -26,15 +26,21 @@
 # The next-turn button (ch57x-3, one key) types Enter: ends the turn of whoever is playing.
 # The app's defaults (Settings > Game > USB keyboard) use these same keys.
 #
-# The player pads have no serial number: each is found by the hub port it is plugged into.
-# Plug them in player order, then use the tool's assign action to fill `port`.
-# Upload: `ch57x-keyboard-tool` > System > this file > u (macOS: the next-turn button needs sudo).
+# Upload, one pad at a time: `ch57x-keyboard-tool tui` > Program a system > this file, unplug
+# every pad, select Player 1, press `o`, then plug in each player's pad when asked (`s` skips a
+# player who has none). No port or serial number is needed: the ch57x-2 pads have no serial
+# number, and two ch57x-1 pads can report the same one.
+# To upload them all at once instead (`u`), each pad needs its `port` (assign action, `a`).
+# macOS: the ch57x-1 pads and the next-turn button need sudo (`S` when the page offers it).
+#
+# LEDs: off on every pad (`led: off`). Same keys with the pressed key lit: mythic-keys-led-press.yaml.
+# The next-turn button's LED cannot be set by the tool.
 name: Mythic Keys, 5 players + next turn
+led: off
 keyboards:
   - name: Player 1
     port: "1-1.3"
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -49,7 +55,6 @@ keyboards:
   - name: Player 2
     port: "1-1.4"
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -64,7 +69,6 @@ keyboards:
   - name: Player 3
     port: null   # not plugged yet
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -79,7 +83,6 @@ keyboards:
   - name: Player 4
     port: null   # not plugged yet
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -94,7 +97,6 @@ keyboards:
   - name: Player 5
     port: null   # not plugged yet
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3

@@ -46,7 +46,8 @@ pub fn run(devel: &DevelOptions, command: &TuiCommand) -> Result<()> {
 }
 
 /// Leaves the screen, runs each upload as `sudo <this tool> --address … upload <file>` in
-/// the terminal (sudo asks for the password there), then comes back to the screen.
+/// the terminal (sudo asks for the password there), and the `led` commands of the file the
+/// same way, then comes back to the screen.
 fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> Result<Vec<(system::SudoJob, Result<(), String>)>> {
     ratatui::restore();
     println!("\nThese uploads need sudo. sudo asks for your password (nothing shows as you type).\n");
@@ -55,12 +56,34 @@ fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> 
     for job in jobs {
         let address = format!("{}:{}", job.address.0, job.address.1);
         println!("→ {} at {address}", job.name);
-        let status = std::process::Command::new("sudo").arg(&exe).arg("--address").arg(&address).arg("upload").arg(&job.mapping_path).status();
-        let outcome = match status {
+        // The upload, then the LED commands of the file: the first failure stops this keyboard.
+        let sudo = |args: &[String], what: &str| match std::process::Command::new("sudo").arg(&exe).args(args).status() {
             Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("sudo upload ended with {status}")),
+            Ok(status) => Err(format!("{what} ended with {status}")),
             Err(err) => Err(format!("could not run sudo: {err}")),
         };
+        println!("  sending the keys…");
+        let mut outcome = sudo(&job.upload_command(), "sudo upload");
+        if outcome.is_ok() {
+            println!("  ✓ keys sent");
+        }
+        if outcome.is_ok() {
+            // A ch57x-1 restarts after the upload and after each LED command: it is found
+            // again by its port before every command.
+            let mut now = job.address;
+            for index in 0..job.led_commands(now).len() {
+                println!("  looking at the USB ports until the keyboard is back (it may restart)…");
+                let before = now;
+                now = system::address_after_upload(job.port.as_deref(), before);
+                println!("  ✓ keyboard list refreshed: at {}:{} (was {}:{})", now.0, now.1, before.0, before.1);
+                let (args, what) = job.led_commands(now).swap_remove(index);
+                println!("  sending led {}…", args[args.iter().position(|a| a == "led").map_or(0, |i| i + 1)..].join(" "));
+                outcome = sudo(&args, &what);
+                if outcome.is_err() {
+                    break;
+                }
+            }
+        }
         outcomes.push((job, outcome));
     }
     *terminal = ratatui::init();
@@ -202,6 +225,13 @@ impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while !self.quit {
             terminal.draw(|frame| self.draw(frame))?;
+            // A page that watches the USB ports is woken without a key press.
+            if matches!(&self.page, Page::System(page) if page.wants_tick()) && !event::poll(std::time::Duration::from_millis(800))? {
+                if let Page::System(page) = &mut self.page {
+                    page.tick();
+                }
+                continue;
+            }
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     self.handle_key(key);

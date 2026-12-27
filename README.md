@@ -170,7 +170,31 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   (one failure does not stop the others), and plugged keyboards the file does not
   describe are listed apart and never uploaded. `a` gives the selected keyboard the
   port of a plugged, unclaimed pad and saves the file (its leading comments are kept).
-  To tell two identical pads apart, unplug one and press `l`. The last file opened is
+  To tell two identical pads apart, unplug one and press `l`. Each keyboard's line shows
+  what its mapping sends (`sends  keys d · e · numpad1   knob ↺ c · press enter · ↻ b`).
+  `o` programs the keyboards **one by one**, from the selected one down: the page asks for
+  a keyboard, uploads to it as soon as it is the only one plugged in, waits until it is
+  unplugged, then asks for the next (`s` skips a keyboard, `Esc` stops, `S` retries with
+  sudo an upload refused for permissions). This mode reads
+  neither `port` nor `serial` and writes nothing to the file, so it works from any
+  computer or hub, and for pads that report the same serial number.
+  A system file can also set the LEDs, sent to each keyboard right after its mapping:
+  `led: off` or `led: press` at the top of the file for every keyboard, and `led:` under a
+  keyboard for that one (`led: press red`). The setting is translated for each model:
+  on a ch57x-1, off or the pressed key lit in the colour (red, orange, yellow, green, cyan,
+  blue, purple; green when none is given), on its three layers; on a ch57x-2, firmware mode 3
+  (off) or 1 (a random colour on each press, the colour is not used); nothing on a ch57x-3
+  or the tezuo button. Without `led`, the LEDs are left as they are. Two samples:
+  [`samples/mythic-keys.yaml`](samples/mythic-keys.yaml) (LEDs off) and
+  [`samples/mythic-keys-led-press.yaml`](samples/mythic-keys-led-press.yaml) (lit on
+  press, one colour per player).
+  While a keyboard is programmed one by one, its line lists each step as it is done:
+  keyboard seen, keys sent, USB list refreshed, each `led` command. A ch57x-1 (`514c:8851`)
+  restarts after the upload and after each `led` command, and comes back at another USB
+  address: the page finds it again by its port before each command, so leave it plugged in
+  until its line says it is uploaded (about ten seconds with LEDs). On macOS this model needs
+  sudo, like the ch57x-3: the page offers `S`, and the same steps are printed in the terminal
+  while sudo runs. The last file opened is
   remembered in `--dir/.system`.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 
