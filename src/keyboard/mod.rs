@@ -463,7 +463,7 @@ fn discard_trailing_zeroes(s: &[u8]) -> &[u8] {
 #[cfg(test)]
 #[track_caller]
 fn assert_messages(actual: &[u8], expected: &[&[u8]]) {
-    assert!(actual.len() % 64 == 0);
+    assert!(actual.len().is_multiple_of(64));
     assert_eq!(actual.len() / 64, expected.len(),
         "expected number of messages: {}, actual: {}", expected.len(), actual.len() / 64);
 

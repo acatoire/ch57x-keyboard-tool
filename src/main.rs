@@ -337,16 +337,16 @@ fn find_device(
             continue;
         }
 
-        if let Some(vid) = devel_options.vendor_id {
-            if desc.vendor_id() != vid {
-                continue;
-            }
+        if let Some(vid) = devel_options.vendor_id
+            && desc.vendor_id() != vid
+        {
+            continue;
         }
 
-        if let Some(pid) = devel_options.product_id {
-            if desc.product_id() != pid {
-                continue;
-            }
+        if let Some(pid) = devel_options.product_id
+            && desc.product_id() != pid
+        {
+            continue;
         }
 
         let models = if let Some(model) = configured_model {
