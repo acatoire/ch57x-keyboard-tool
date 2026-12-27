@@ -1,0 +1,45 @@
+---
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+  push:
+    branches: [master, list-command]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned: each Rust release adds lints, which would fail a PR that did not cause them.
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+      - run: cargo "+$RUST_VERSION" clippy --all-targets --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      # One thread: libusb can abort on macOS when several tests open it at once.
+      - run: cargo "+$RUST_VERSION" test --locked -- --test-threads=1

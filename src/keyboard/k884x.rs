@@ -164,21 +164,21 @@ impl Keyboard for Keyboard884x {
 
         send_message(output, &msg);
 
-        if let Macro::Keyboard(KeyboardEvent(MacroOptions { delay, .. }, _)) = expansion {
-            if *delay != 0 {
-                ensure!(*delay <= 6000, "maximum supported delay is 6000ms");
+        if let Macro::Keyboard(KeyboardEvent(MacroOptions { delay, .. }, _)) = expansion
+            && *delay != 0
+        {
+            ensure!(*delay <= 6000, "maximum supported delay is 6000ms");
 
-                let [low, high] = delay.to_le_bytes();
-                send_message(output, &[
-                    0x03,
-                    0xfe,
-                    self.to_key_id(key)?,
-                    layer + 1,
-                    5,
-                    low,
-                    high,
-                ]);
-            }
+            let [low, high] = delay.to_le_bytes();
+            send_message(output, &[
+                0x03,
+                0xfe,
+                self.to_key_id(key)?,
+                layer + 1,
+                5,
+                low,
+                high,
+            ]);
         }
 
         // Finish key binding
