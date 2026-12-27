@@ -174,7 +174,8 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   what its mapping sends (`sends  keys d · e · numpad1   knob ↺ c · press enter · ↻ b`).
   `o` programs the keyboards **one by one**, from the selected one down: the page asks for
   a keyboard, uploads to it as soon as it is the only one plugged in, waits until it is
-  unplugged, then asks for the next (`s` skips a keyboard, `Esc` stops). This mode reads
+  unplugged, then asks for the next (`s` skips a keyboard, `Esc` stops, `S` retries with
+  sudo an upload refused for permissions). This mode reads
   neither `port` nor `serial` and writes nothing to the file, so it works from any
   computer or hub, and for pads that report the same serial number. The last file opened is
   remembered in `--dir/.system`.

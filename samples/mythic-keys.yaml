@@ -2,7 +2,7 @@
 # Five mini keyboards (one per player) and a one-key "next turn" button, on one USB hub
 # plugged into the phone or tablet that runs the game.
 #
-# Each player's pad (ch57x-2: 3 keys and a knob):
+# Each player's pad (3 keys and a knob; a ch57x-1 or a ch57x-2, so its mapping names no model):
 #
 #   knob right   life +1
 #   knob left    life -1
@@ -34,7 +34,6 @@ keyboards:
   - name: Player 1
     port: "1-1.3"
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -49,7 +48,6 @@ keyboards:
   - name: Player 2
     port: "1-1.4"
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -64,7 +62,6 @@ keyboards:
   - name: Player 3
     port: null   # not plugged yet
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -79,7 +76,6 @@ keyboards:
   - name: Player 4
     port: null   # not plugged yet
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3
@@ -94,7 +90,6 @@ keyboards:
   - name: Player 5
     port: null   # not plugged yet
     mapping:
-      model: ch57x-2
       orientation: normal
       rows: 1
       columns: 3

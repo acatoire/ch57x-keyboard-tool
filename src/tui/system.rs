@@ -424,6 +424,14 @@ impl SystemPage {
         self.denied.clear();
         let text = format!("With sudo: {uploaded} uploaded, {failed} failed.");
         self.status = if failed == 0 { Line::from(format!("✓ {text}")).green() } else { Line::from(format!("✗ {text}")).red() };
+        // In the one-by-one mode, a sudo upload that worked counts like a normal one.
+        if let Some(one) = &mut self.one {
+            if matches!(self.results.get(one.index), Some(Some(Ok(_)))) {
+                one.uploaded += 1;
+                one.step = Step::Uploaded;
+            }
+            self.one_by_one_status(None);
+        }
     }
 
     /// Whether the page wants `tick` called while no key is pressed (the one-by-one mode
@@ -572,6 +580,7 @@ impl SystemPage {
         }
         let failed = matches!(&self.results[one.index], Some(Err(_)));
         self.status = match one.step {
+            Step::Clear if self.one_by_one_denied() => Line::from(format!("{position}✗ {name} was refused for permissions. S retries with sudo (asks your password), or s to skip.")).yellow(),
             Step::Clear if failed => Line::from(format!("{position}✗ {name} was not uploaded. Unplug the keyboard and plug it in again to retry, or s to skip.")).red(),
             Step::Clear => Line::from(format!("{position}{plugged} keyboard(s) plugged in. Unplug them all, then plug in {name}'s.")).yellow(),
             Step::Plug if plugged > 1 => Line::from(format!("{position}{plugged} keyboards plugged in. Leave only {name}'s.")).yellow(),
@@ -581,6 +590,24 @@ impl SystemPage {
                 None => Line::from(format!("{position}✓ {name} is uploaded. Unplug it to finish.")).green(),
             },
         };
+    }
+
+    /// Whether the asked entry's upload was refused for permissions, and its keyboard is
+    /// still the only one plugged in: `S` can then retry it with sudo.
+    fn one_by_one_denied(&self) -> bool {
+        let Some(one) = &self.one else { return false };
+        self.devices.len() == 1 && matches!(self.results.get(one.index), Some(Some(Err(err))) if err.contains("Access denied"))
+    }
+
+    fn request_sudo_one_by_one(&mut self) {
+        let (Some(one), Some(file), Some(device)) = (&self.one, &self.file, self.devices.first()) else { return };
+        let index = one.index;
+        let entry = &file.keyboards[index];
+        let mapping_path = std::env::temp_dir().join(format!("ch57x-sudo-{}-{index}.yaml", std::process::id()));
+        match entry.mapping.save(&mapping_path) {
+            Ok(()) => self.sudo_request = Some(vec![SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path }]),
+            Err(err) => self.results[index] = Some(Err(format!("not retried with sudo: {err:#}"))),
+        }
     }
 
     fn skip_one_by_one(&mut self) {
@@ -649,6 +676,7 @@ impl SystemPage {
         if self.one.is_some() {
             match key.code {
                 KeyCode::Char('s') => self.skip_one_by_one(),
+                KeyCode::Char('S') if self.one_by_one_denied() => self.request_sudo_one_by_one(),
                 KeyCode::Esc | KeyCode::Char('q') => self.stop_one_by_one(false),
                 _ => {}
             }
@@ -755,7 +783,11 @@ impl SystemPage {
         let mut keys: Vec<(&str, &str)> = if picking {
             vec![("↑↓", "keyboard"), ("Enter", "assign"), ("Esc", "cancel")]
         } else if self.one.is_some() {
-            vec![("s", "skip this keyboard"), ("Esc", "stop")]
+            let mut keys = vec![("s", "skip this keyboard"), ("Esc", "stop")];
+            if self.one_by_one_denied() {
+                keys.insert(0, ("S", "retry with sudo"));
+            }
+            keys
         } else {
             vec![("↑↓", "select"), ("u", "upload all"), ("o", "one by one"), ("a", "assign a keyboard"), ("l", "rescan + reload"), ("Esc", "back")]
         };
@@ -1156,5 +1188,31 @@ keyboards:
     fn sends_numbers_the_layers_and_marks_unset_actions() {
         let mapping = EditableConfig::parse("rows: 1\ncolumns: 2\nknobs: 0\nlayers:\n  - buttons: [[\"a\", null]]\n  - buttons: [[\"b\", \"c\"]]\n").unwrap();
         assert_eq!(sends(&mapping), "layer 1: keys a · –  |  layer 2: keys b · c");
+    }
+
+    #[test]
+    fn one_by_one_retries_a_permission_refusal_with_sudo_then_waits_for_the_unplug() {
+        // Red if the mode had no sudo retry (a pad macOS keeps could never be programmed
+        // one by one), or if a sudo upload that worked did not move the mode on.
+        let (mut page, _) = setup("one-sudo", vec![]);
+        page.handle_key(key(KeyCode::Down));
+        page.handle_key(key(KeyCode::Char('o')));
+        page.devices = vec![pad(250, "1-9.9")];
+        page.one.as_mut().unwrap().step = Step::Clear;
+        page.results[1] = Some(Err("upload to 1:250 failed: claim interface: Access denied (insufficient permissions)".into()));
+        page.one_by_one_status(None);
+        assert!(screen(&mut page).contains("S retries with sudo"));
+        page.handle_key(key(KeyCode::Char('S')));
+        let jobs = page.take_sudo_request().expect("S asks the app for sudo");
+        assert_eq!(jobs.len(), 1);
+        assert_eq!((jobs[0].index, jobs[0].name.as_str(), jobs[0].address), (1, "Player 2", (1, 250)));
+        assert!(std::fs::read_to_string(&jobs[0].mapping_path).unwrap().contains("\"h\""));
+        let outcomes = jobs.into_iter().map(|job| (job, Ok(()))).collect();
+        page.sudo_finished(outcomes);
+        let text = screen(&mut page);
+        assert!(text.contains("Player 2 is uploaded. Unplug it; next is Player 3."), "{text}");
+        page.devices = vec![];
+        page.tick();
+        assert!(screen(&mut page).contains("One by one, 3/3: plug in Player 3's keyboard"));
     }
 }
