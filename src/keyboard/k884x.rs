@@ -128,6 +128,7 @@ impl Keyboard for Keyboard884x {
         ];
 
         match expansion {
+            Macro::Behavior(_) => anyhow::bail!("taphold, double and repeat are not supported by this keyboard model"),
             Macro::Keyboard(KeyboardEvent(_, presses)) => {
                 ensure!(presses.len() <= 18, "macro sequence is too long");
 

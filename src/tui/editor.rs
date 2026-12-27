@@ -820,7 +820,7 @@ pub fn upload_mapping(devel: &DevelOptions, dir: &Path, device: &ListedDevice, c
     config.validate()?;
     let mut devel = devel.clone();
     devel.address = Some((device.bus, device.address));
-    let model = crate::upload(&devel, config.to_config()?)?;
+    let model = crate::upload(&devel, config.to_config()?)?.model;
     let record = uploaded_record(dir, device);
     let recorded = std::fs::create_dir_all(record.parent().unwrap_or(dir)).map_err(anyhow::Error::from).and_then(|()| config.save(&record));
     Ok(Uploaded { model: model.to_string(), recorded })
@@ -868,7 +868,12 @@ fn cell_span(value: Option<&str>, layout: &KeyLayout, selected: bool, hit: bool,
 /// What the keyboard holds compared with the mapping on screen.
 fn on_pad_line(config: &EditableConfig, on_pad: Option<&OnPad>) -> Line<'static> {
     let Some(on_pad) = on_pad else {
-        return Line::from("Keyboard: not uploaded from this tool yet, so its content is unknown (a pad cannot be read back).").dark_gray();
+        let text = if config.model.as_deref() == Some("tezuo") {
+            "Keyboard: not uploaded from this tool yet. The `read` command shows what the button holds."
+        } else {
+            "Keyboard: not uploaded from this tool yet, so its content is unknown (a pad cannot be read back)."
+        };
+        return Line::from(text).dark_gray();
     };
     let diff = config.diff_cells(&on_pad.config);
     let orientation = config.orientation != on_pad.config.orientation;

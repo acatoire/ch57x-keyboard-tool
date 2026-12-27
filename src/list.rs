@@ -325,6 +325,10 @@ fn device_text(d: &ListedDevice) -> String {
         );
     }
     for m in &d.models {
+        if m.model == KeyboardModel::Tezuo.to_string() {
+            let _ = writeln!(out, "  {}: programs through HID feature reports, can be read back", m.model);
+            continue;
+        }
         match m.interface {
             Some(iface) => { let _ = writeln!(out, "  {}: programs through interface #{}, endpoint {}", m.model, iface, m.endpoint); }
             None => { let _ = writeln!(out, "  {}: no HID interface with endpoint {} found", m.model, m.endpoint); }

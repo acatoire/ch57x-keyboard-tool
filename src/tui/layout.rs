@@ -258,7 +258,7 @@ impl KeyLayout {
     /// An action as shown in the grid: `ctrl-q` reads `ctrl-a` on AZERTY, and on a Mac
     /// `win` / `alt` read `cmd` / `opt`. Anything else is shown as is.
     pub fn display(&self, action: &str) -> String {
-        if action.contains(',') {
+        if action.contains([',', '(']) {
             return action.to_string();
         }
         let lower = action.to_ascii_lowercase();

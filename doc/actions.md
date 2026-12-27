@@ -17,6 +17,7 @@ This document describes all available actions that can be assigned to keys and k
   - [Mouse Drag](#mouse-drag)
   - [Mouse Wheel](#mouse-wheel)
 - [Media Keys](#media-keys)
+- [Button Behaviors (TEZUO button only)](#button-behaviors-tezuo-button-only)
 - [Examples](#examples)
 
 ## Overview
@@ -228,3 +229,22 @@ When using custom keyboard layouts (like Dvorak), you must specify the key as it
 - Run `./ch57x-keyboard-tool show-keys` to see all supported key names
 - Run `./ch57x-keyboard-tool validate your-config.yaml` to check your configuration
 - See `example-mapping.yaml` for a complete configuration example
+
+## Button Behaviors (TEZUO button only)
+
+These wrap one or two of the actions above. Durations are in milliseconds and optional.
+
+| Syntax | What it does | Default | Range |
+|--------|--------------|---------|-------|
+| `taphold(<short>; <long>; <threshold>)` | one action for a short press, another for a long one | 500 | 150–3000 |
+| `double(<single>; <double>; <window>)` | one action for a single press, another for a double one | 300 | 150–600 |
+| `repeat(<action>; <interval>; <count>)` | repeats while the button is held; count 0 means no limit | 120, 0 | 60–60000, 0–1000 |
+
+- *taphold(enter; cmd-c)* — Enter, or copy when held for half a second
+- *double(play; next; 250)* — play/pause, or next track on a double press
+- *repeat(wheel(-1); 100)* — scrolls while held
+- *repeat(down; 60; 10)* — at most ten times
+
+Separate with semicolons: the comma separates the keys of a sequence. The button holds a single
+sequence, so only one of the two actions can be one. Keys are key positions here too: the `tui`
+does not convert them to your keyboard layout inside the parentheses.

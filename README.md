@@ -64,6 +64,9 @@ Keyboard with following vendor/product IDs are supported: `1189:8890`, `1189:884
 
 For more details, refer to the [Supported Macro Keyboards](#supported-macro-keyboards) section.
 
+The one-key TEZUO button (`1209:55b3`, "USB Key Control") is also supported, although it is
+not a ch57x: see [TEZUO button](#tezuo-button).
+
 ## Installation
 
 There are two ways to download the keyboard utility: getting a prebuilt release or building it yourself.
@@ -200,6 +203,37 @@ You may also get list of supported key names using:
 ./ch57x-keyboard-tool upload your-config.yaml
 ```
 
+### TEZUO button
+
+Use `model: tezuo` with one row, one column, no knob and one layer:
+
+```yaml
+model: tezuo
+orientation: normal
+rows: 1
+columns: 1
+knobs: 0
+layers:
+  - buttons:
+      - ["cmd-shift-m"]
+    knobs: []
+```
+
+* Unlike the other keyboards it can be read back: `./ch57x-keyboard-tool read` prints its
+  mapping as a config file.
+* `upload` first saves the current configuration to a temporary file (its path is printed),
+  then writes, and reads the button again to check the result. It needs no `sudo` on macOS.
+* Supported: a key with modifiers, a sequence (32 bytes: about 32 plain keys, fewer with
+  modifiers or a delay), media keys, mouse click, wheel and move. Not supported: drag, mouse
+  actions with a modifier. A modifier alone (`cmd`) depends on the button's firmware.
+* Long press, double press and repeat: see
+  [Button behaviors](doc/actions.md#button-behaviors-tezuo-button-only).
+* Toggle, press/release and chords can only be set on the
+  [vendor's page](https://tezuo.com.cn/key/) (Chrome or a Chromium browser). An upload replaces
+  them.
+* Close the vendor's page before an upload: it polls the button, and the upload may refuse to start.
+* Plug in one button at a time. The ten-key board with the same USB ID is not supported.
+
 ### Permissions on macOS
 
 The 3 keys + knob keyboard (`1189:8890`) uploads without `sudo`. The 1-key keyboard
@@ -326,6 +360,7 @@ Commands and their descriptions:
 | `list`                 | List connected keyboards (`--json`, `--all`)              |
 | `tui`                  | Interactive interface: run commands, edit and upload maps |
 | `show-keys`            | Display a list of all supported keys and modifiers        |
+| `read`                 | Print the mapping held by the TEZUO button                |
 | `validate`             | Validate key mappings config from stdin                   |
 | `upload`               | Upload key mappings from stdin to the device              |
 | `led`                  | Configure LED backlight (model-specific arguments)        |

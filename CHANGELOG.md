@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support the one-key TEZUO button (`1209:55b3`, `model: tezuo`), with a `read` command that
+  prints the mapping it holds, and actions of its own: `taphold(a; b)`, `double(a; b)` and
+  `repeat(a)`
 - Add `tui` command: terminal interface to run every command, and to edit, save and
   upload the mapping of each detected keyboard
 - `list` also shows the USB hubs: power, devices per port and, on macOS, per-port
