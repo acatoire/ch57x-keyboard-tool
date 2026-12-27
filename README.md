@@ -187,7 +187,14 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   or the tezuo button. Without `led`, the LEDs are left as they are. Two samples:
   [`samples/mythic-keys.yaml`](samples/mythic-keys.yaml) (LEDs off) and
   [`samples/mythic-keys-led-press.yaml`](samples/mythic-keys-led-press.yaml) (lit on
-  press, one colour per player). The last file opened is
+  press, one colour per player).
+  While a keyboard is programmed one by one, its line lists each step as it is done:
+  keyboard seen, keys sent, USB list refreshed, each `led` command. A ch57x-1 (`514c:8851`)
+  restarts after the upload and after each `led` command, and comes back at another USB
+  address: the page finds it again by its port before each command, so leave it plugged in
+  until its line says it is uploaded (about ten seconds with LEDs). On macOS this model needs
+  sudo, like the ch57x-3: the page offers `S`, and the same steps are printed in the terminal
+  while sudo runs. The last file opened is
   remembered in `--dir/.system`.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 

@@ -26,9 +26,12 @@
 # The next-turn button (ch57x-3, one key) types Enter: ends the turn of whoever is playing.
 # The app's defaults (Settings > Game > USB keyboard) use these same keys.
 #
-# The player pads have no serial number: each is found by the hub port it is plugged into.
-# Plug them in player order, then use the tool's assign action to fill `port`.
-# Upload: `ch57x-keyboard-tool` > System > this file > u (macOS: the next-turn button needs sudo).
+# Upload, one pad at a time: `ch57x-keyboard-tool tui` > Program a system > this file, unplug
+# every pad, select Player 1, press `o`, then plug in each player's pad when asked (`s` skips a
+# player who has none). No port or serial number is needed: the ch57x-2 pads have no serial
+# number, and two ch57x-1 pads can report the same one.
+# To upload them all at once instead (`u`), each pad needs its `port` (assign action, `a`).
+# macOS: the ch57x-1 pads and the next-turn button need sudo (`S` when the page offers it).
 #
 # LEDs: off on every pad (`led: off`). Same keys with the pressed key lit: mythic-keys-led-press.yaml.
 # The next-turn button's LED cannot be set by the tool.

@@ -22,6 +22,8 @@
   its mapping sends
 - `tui`: system page: `led: off` / `led: press [colour]` in a system file, for all keyboards
   or one, sent after each mapping and translated for each model
+- `tui`: system page: a keyboard that restarts after an upload or an LED command (ch57x-1
+  `514c:8851`) is found again by its port; the one-by-one mode lists each step as it is done
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)
