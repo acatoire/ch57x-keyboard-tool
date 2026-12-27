@@ -231,6 +231,9 @@ layers:
 * Toggle, press/release and chords can only be set on the
   [vendor's page](https://tezuo.com.cn/key/) (Chrome or a Chromium browser). An upload replaces
   them.
+* The LED cannot be configured: it is soldered to the switch, so it is lit while the button is
+  pressed. The configuration has a field for it, but the vendor's page disables it for this
+  board, and the button refused the one mode tried (always on).
 * Close the vendor's page before an upload: it polls the button, and the upload may refuse to start.
 * Plug in one button at a time. The ten-key board with the same USB ID is not supported.
 
