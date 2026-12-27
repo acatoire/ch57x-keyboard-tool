@@ -187,7 +187,7 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   or the tezuo button. Without `led`, the LEDs are left as they are. Two samples:
   [`samples/mythic-keys.yaml`](samples/mythic-keys.yaml) (LEDs off) and
   [`samples/mythic-keys-led-press.yaml`](samples/mythic-keys-led-press.yaml) (lit on
-  press, one colour per player). A keyboard uploaded with sudo keeps its LEDs. The last file opened is
+  press, one colour per player). The last file opened is
   remembered in `--dir/.system`.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 

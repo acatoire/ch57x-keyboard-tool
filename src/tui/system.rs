@@ -181,6 +181,32 @@ pub struct SudoJob {
     pub address: (u8, u8),
     /// The entry's mapping, written to a temporary file for the `upload` command.
     pub mapping_path: PathBuf,
+    /// The keyboard's model, for the `led` commands.
+    pub model: Option<String>,
+    /// The LED setting of the entry, as written in the file, and its `led` commands for
+    /// this keyboard: sent with sudo too, after the mapping.
+    pub led: Option<(String, Vec<Vec<String>>)>,
+}
+
+impl SudoJob {
+    /// The tool's arguments for each command to run with sudo, in order: the upload, then
+    /// one `led` per LED command. The second value says what the command does, for errors.
+    pub fn commands(&self) -> Vec<(Vec<String>, String)> {
+        let address = format!("{}:{}", self.address.0, self.address.1);
+        let mut commands = vec![(
+            vec!["--address".to_string(), address.clone(), "upload".to_string(), self.mapping_path.display().to_string()],
+            "sudo upload".to_string(),
+        )];
+        for args in self.led.iter().flat_map(|(_, commands)| commands) {
+            let mut command = vec!["--address".to_string(), address.clone(), "led".to_string()];
+            if let Some(model) = &self.model {
+                command.extend(["--model".to_string(), model.clone()]);
+            }
+            command.extend(args.iter().cloned());
+            commands.push((command, format!("keys uploaded, but sudo led {}", args.join(" "))));
+        }
+        commands
+    }
 }
 
 /// Where the one-by-one mode stands for the entry it asks for.
@@ -348,6 +374,18 @@ impl SystemPage {
         }
     }
 
+    /// The sudo job of an entry for `device`, with the LED commands its setting gives
+    /// this model (none for a setting the page already refused).
+    fn sudo_job(file: &SystemFile, index: usize, device: &ListedDevice, mapping_path: PathBuf) -> SudoJob {
+        let entry = &file.keyboards[index];
+        let model = device.models.first().map(|m| m.model.clone());
+        let led = Self::led_of(file, entry).and_then(|setting| {
+            let commands = led_commands(setting, model.as_deref().unwrap_or("")).ok()?;
+            (!commands.is_empty()).then(|| (setting.to_string(), commands))
+        });
+        SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path, model, led }
+    }
+
     /// The LED setting of an entry: its own, else the file's.
     fn led_of<'a>(file: &'a SystemFile, entry: &'a SystemEntry) -> Option<&'a str> {
         entry.led.as_deref().or(file.led.as_deref())
@@ -450,7 +488,7 @@ impl SystemPage {
                 self.results[index] = Some(Err(format!("not retried with sudo: {err:#}")));
                 continue;
             }
-            jobs.push(SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path });
+            jobs.push(Self::sudo_job(file, index, device, mapping_path));
         }
         if !jobs.is_empty() {
             self.sudo_request = Some(jobs);
@@ -480,14 +518,15 @@ impl SystemPage {
                         }
                         _ => Err(anyhow::anyhow!("keyboard no longer listed")),
                     };
+                    let led = job.led.as_ref().map_or(String::new(), |(setting, _)| format!(", LED {setting}"));
                     match recorded {
-                        Ok(()) => Ok(format!("uploaded with sudo to {at}")),
-                        Err(err) => Ok(format!("uploaded with sudo to {at}, not recorded: {err:#}")),
+                        Ok(()) => Ok(format!("uploaded with sudo to {at}{led}")),
+                        Err(err) => Ok(format!("uploaded with sudo to {at}{led}, not recorded: {err:#}")),
                     }
                 }
                 Err(err) => {
                     failed += 1;
-                    Err(format!("sudo upload to {at} failed: {err}"))
+                    Err(format!("with sudo at {at}: {err}"))
                 }
             });
         }
@@ -673,7 +712,7 @@ impl SystemPage {
         let entry = &file.keyboards[index];
         let mapping_path = std::env::temp_dir().join(format!("ch57x-sudo-{}-{index}.yaml", std::process::id()));
         match entry.mapping.save(&mapping_path) {
-            Ok(()) => self.sudo_request = Some(vec![SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path }]),
+            Ok(()) => self.sudo_request = Some(vec![Self::sudo_job(file, index, device, mapping_path)]),
             Err(err) => self.results[index] = Some(Err(format!("not retried with sudo: {err:#}"))),
         }
     }
@@ -1386,5 +1425,38 @@ keyboards:
             assert!(led.starts_with("press"), "{}: {led}", b.name);
             b.mapping.validate().unwrap_or_else(|e| panic!("{}: {e:#}", b.name));
         }
+    }
+
+    #[test]
+    fn a_sudo_retry_sends_the_leds_too_after_the_mapping() {
+        // Red if the sudo job only uploaded the keys: a pad macOS keeps (the ch57x-1)
+        // would never get the LED setting of the file. Red too if the LED went first.
+        let mut pad1 = pad(250, "1-9.9");
+        pad1.models[0].model = "ch57x-1".into();
+        let (mut page, _) = led_setup("led-sudo", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.devices = vec![pad1];
+        page.one.as_mut().unwrap().step = Step::Clear;
+        page.results[0] = Some(Err("upload to 1:250 failed: claim interface: Access denied (insufficient permissions)".into()));
+        page.handle_key(key(KeyCode::Char('S')));
+        let jobs = page.take_sudo_request().expect("S asks the app for sudo");
+        let commands: Vec<String> = jobs[0].commands().into_iter().map(|(args, _)| args.join(" ")).collect();
+        assert_eq!(commands.len(), 4, "{commands:?}");
+        assert!(commands[0].starts_with("--address 1:250 upload "), "{commands:?}");
+        assert_eq!(commands[1..], ["--address 1:250 led --model ch57x-1 0 off", "--address 1:250 led --model ch57x-1 1 off", "--address 1:250 led --model ch57x-1 2 off"]);
+        let outcomes = jobs.into_iter().map(|job| (job, Ok(()))).collect();
+        page.sudo_finished(outcomes);
+        assert!(screen(&mut page).contains("uploaded with sudo to 1:250, LED off"));
+    }
+
+    #[test]
+    fn a_sudo_retry_of_a_file_without_led_only_uploads() {
+        // Red if a file that says nothing about LEDs changed them.
+        let (mut page, _) = setup("sudo-no-led", vec![pad(250, "1-1.2")]);
+        page.results[0] = Some(Err("upload to 1:250 failed: claim interface: Access denied (insufficient permissions)".into()));
+        page.note_denied();
+        page.handle_key(key(KeyCode::Char('S')));
+        let jobs = page.take_sudo_request().unwrap();
+        assert_eq!(jobs[0].commands().len(), 1);
     }
 }

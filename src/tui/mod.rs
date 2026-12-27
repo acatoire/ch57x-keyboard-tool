@@ -46,7 +46,8 @@ pub fn run(devel: &DevelOptions, command: &TuiCommand) -> Result<()> {
 }
 
 /// Leaves the screen, runs each upload as `sudo <this tool> --address … upload <file>` in
-/// the terminal (sudo asks for the password there), then comes back to the screen.
+/// the terminal (sudo asks for the password there), and the `led` commands of the file the
+/// same way, then comes back to the screen.
 fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> Result<Vec<(system::SudoJob, Result<(), String>)>> {
     ratatui::restore();
     println!("\nThese uploads need sudo. sudo asks for your password (nothing shows as you type).\n");
@@ -55,12 +56,18 @@ fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> 
     for job in jobs {
         let address = format!("{}:{}", job.address.0, job.address.1);
         println!("→ {} at {address}", job.name);
-        let status = std::process::Command::new("sudo").arg(&exe).arg("--address").arg(&address).arg("upload").arg(&job.mapping_path).status();
-        let outcome = match status {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("sudo upload ended with {status}")),
-            Err(err) => Err(format!("could not run sudo: {err}")),
-        };
+        // The upload, then the LED commands of the file: the first failure stops this keyboard.
+        let mut outcome = Ok(());
+        for (args, what) in job.commands() {
+            outcome = match std::process::Command::new("sudo").arg(&exe).args(&args).status() {
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(format!("{what} ended with {status}")),
+                Err(err) => Err(format!("could not run sudo: {err}")),
+            };
+            if outcome.is_err() {
+                break;
+            }
+        }
         outcomes.push((job, outcome));
     }
     *terminal = ratatui::init();
