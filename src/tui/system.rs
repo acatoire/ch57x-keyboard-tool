@@ -286,7 +286,31 @@ struct OneByOne {
     seen: Option<(u8, u8)>,
     uploaded: usize,
     skipped: usize,
+    /// What was done to the keyboard being programmed, one line per step, shown under
+    /// its entry: seen, keys sent, back on its port, LEDs sent.
+    progress: Vec<String>,
+    /// Keys are in, LEDs are next: waiting for the keyboard to be back on its port.
+    led: Option<PendingLed>,
 }
+
+/// The LED commands still to send to a keyboard whose keys were just uploaded.
+struct PendingLed {
+    /// The result of the keys upload, completed once the LEDs are sent.
+    text: String,
+    model: String,
+    setting: String,
+    commands: Vec<Vec<String>>,
+    port: Option<String>,
+    before: (u8, u8),
+    /// Looks at the USB ports since the upload.
+    looks: u8,
+}
+
+/// Looks at the ports before the LEDs are sent: a pad that restarts is still listed for a
+/// moment after the upload, at the address it is about to lose.
+const LED_SETTLE_LOOKS: u8 = 3;
+/// Looks after which a keyboard that is not back on its port is given up.
+const LED_GIVE_UP_LOOKS: u8 = 15;
 
 pub struct SystemPage {
     devel: DevelOptions,
@@ -420,33 +444,43 @@ impl SystemPage {
         entry.led.as_deref().or(file.led.as_deref())
     }
 
+    /// Uploads the entry's mapping to `device`: what happened, and the keyboard's model.
+    fn upload_keys(&self, entry: &SystemEntry, device: &ListedDevice) -> Result<(String, String), String> {
+        let at = format!("{}:{}", device.bus, device.address);
+        match upload_mapping(&self.devel, &self.dir, device, &entry.mapping) {
+            Ok(Uploaded { model, recorded: Ok(()) }) => Ok((format!("uploaded to the {model} at {at}"), model)),
+            Ok(Uploaded { model, recorded: Err(err) }) => Ok((format!("uploaded to the {model} at {at}, not recorded: {err:#}"), model)),
+            Err(err) => Err(format!("upload to {at} failed: {err:#}")),
+        }
+    }
+
+    /// Sends the `led` commands to the keyboard at `address`. The error names the command.
+    fn send_leds(&self, address: (u8, u8), model: &str, commands: &[Vec<String>]) -> Result<(), String> {
+        let mut devel = self.devel.clone();
+        devel.address = Some(address);
+        for args in commands {
+            crate::set_led(&devel, model.parse().ok(), args.clone()).map_err(|err| format!("led {} at {}:{}: {err:#}", args.join(" "), address.0, address.1))?;
+        }
+        Ok(())
+    }
+
     /// Uploads the entry's mapping to `device`, then sets its LEDs when the file asks.
     /// A mapping that went through with LEDs that did not is an error: the keyboard is
     /// not as the file describes it.
     fn upload_entry(&self, file: &SystemFile, entry: &SystemEntry, device: &ListedDevice) -> Result<String, String> {
-        let at = format!("{}:{}", device.bus, device.address);
-        let uploaded = match upload_mapping(&self.devel, &self.dir, device, &entry.mapping) {
-            Ok(Uploaded { model, recorded: Ok(()) }) => (format!("uploaded to the {model} at {at}"), model),
-            Ok(Uploaded { model, recorded: Err(err) }) => (format!("uploaded to the {model} at {at}, not recorded: {err:#}"), model),
-            Err(err) => return Err(format!("upload to {at} failed: {err:#}")),
-        };
-        let (text, model) = uploaded;
+        let (text, model) = self.upload_keys(entry, device)?;
         let Some(setting) = Self::led_of(file, entry) else { return Ok(text) };
         let commands = led_commands(setting, &model)?;
         if commands.is_empty() {
             return Ok(format!("{text}, no LED to set on this model"));
         }
-        let mut devel = self.devel.clone();
         let before = (device.bus, device.address);
         // Not in unit tests, which have no USB bus to look at.
-        devel.address = Some(if self.scan { address_after_upload(device.port_path.as_deref(), before) } else { before });
-        for args in commands {
-            let sent = args.join(" ");
-            if let Err(err) = crate::set_led(&devel, model.parse().ok(), args) {
-                return Err(format!("{text}, but its LED is not set (led {sent}): {err:#}"));
-            }
+        let address = if self.scan { address_after_upload(device.port_path.as_deref(), before) } else { before };
+        match self.send_leds(address, &model, &commands) {
+            Ok(()) => Ok(format!("{text}, LED {setting}")),
+            Err(err) => Err(format!("{text}, but its LED is not set ({err})")),
         }
-        Ok(format!("{text}, LED {setting}"))
     }
 
     /// Why this entry cannot be uploaded to `device`, if it cannot.
@@ -566,6 +600,10 @@ impl SystemPage {
         self.status = if failed == 0 { Line::from(format!("✓ {text}")).green() } else { Line::from(format!("✗ {text}")).red() };
         // In the one-by-one mode, a sudo upload that worked counts like a normal one.
         if let Some(one) = &mut self.one {
+            one.progress.push(match self.results.get(one.index) {
+                Some(Some(Ok(_))) => "✓ sent again with sudo".to_string(),
+                _ => "✗ not sent with sudo".to_string(),
+            });
             if matches!(self.results.get(one.index), Some(Some(Ok(_)))) {
                 one.uploaded += 1;
                 one.step = Step::Uploaded;
@@ -606,7 +644,7 @@ impl SystemPage {
         self.results = vec![None; file.keyboards.len()];
         self.denied.clear();
         let step = if self.devices.is_empty() { Step::Plug } else { Step::Clear };
-        self.one = Some(OneByOne { index, step, seen: None, uploaded: 0, skipped: 0 });
+        self.one = Some(OneByOne { index, step, seen: None, uploaded: 0, skipped: 0, progress: vec![], led: None });
         self.one_by_one_status(None);
     }
 
@@ -627,6 +665,8 @@ impl SystemPage {
         let Some(one) = &mut self.one else { return };
         one.index += 1;
         one.seen = None;
+        one.progress.clear();
+        one.led = None;
         one.step = if plugged == 0 { Step::Plug } else { Step::Clear };
         let index = one.index;
         if index >= count {
@@ -638,6 +678,10 @@ impl SystemPage {
     }
 
     fn one_by_one_step(&mut self) {
+        if self.one.as_ref().is_some_and(|one| one.led.is_some()) {
+            self.one_by_one_led();
+            return;
+        }
         let Some(one) = &self.one else { return };
         let (index, step, seen) = (one.index, one.step, one.seen);
         match one_by_one_act(step, self.devices.len()) {
@@ -657,32 +701,120 @@ impl SystemPage {
             Act::Upload => {
                 let device = self.devices[0].clone();
                 let address = (device.bus, device.address);
+                let at = format!("{}:{}", device.bus, device.address);
                 if seen != Some(address) {
+                    let model = device.models.first().map_or("unknown", |m| m.model.as_str());
                     if let Some(one) = &mut self.one {
                         one.seen = Some(address);
+                        one.progress = vec![format!("✓ keyboard seen at {at} ({model})"), "… sending the keys".to_string()];
                     }
-                    self.one_by_one_status(Some(Line::from("Keyboard seen, uploading…")));
+                    self.results[index] = None;
+                    self.one_by_one_status(Some(Line::from("keyboard seen, sending the keys…")));
                     return;
                 }
                 let Some(file) = &self.file else { return };
-                let entry = &file.keyboards[index];
-                let result = match self.one_by_one_refusal(entry, &device) {
-                    Some(reason) => Err(format!("not uploaded: {reason}")),
-                    None => self.upload_entry(file, entry, &device),
+                let entry = file.keyboards[index].clone();
+                let setting = Self::led_of(file, &entry).map(str::to_string);
+                if let Some(reason) = self.one_by_one_refusal(&entry, &device) {
+                    self.one_by_one_done(Err(format!("not uploaded: {reason}")));
+                    return;
+                }
+                let (text, model) = match self.upload_keys(&entry, &device) {
+                    Ok(sent) => sent,
+                    Err(err) => {
+                        self.one_by_one_progress(format!("✗ keys not sent to {at}"));
+                        self.one_by_one_done(Err(err));
+                        return;
+                    }
                 };
-                let ok = result.is_ok();
-                self.results[index] = Some(result);
-                if let Some(one) = &mut self.one {
-                    one.seen = None;
-                    if ok {
-                        one.uploaded += 1;
-                        one.step = Step::Uploaded;
-                    } else {
-                        // Unplugging and plugging it again tries this entry again.
-                        one.step = Step::Clear;
+                self.one_by_one_progress(format!("✓ keys sent to the {model} at {at}"));
+                let led = match setting.map(|setting| (led_commands(&setting, &model), setting)).map(|(commands, setting)| (setting, commands)) {
+                    None => None,
+                    Some((_, Err(problem))) => {
+                        self.one_by_one_done(Err(format!("{text}, but its LED is not set ({problem})")));
+                        return;
+                    }
+                    Some((setting, Ok(commands))) => Some((setting, commands)),
+                };
+                match led {
+                    None => self.one_by_one_done(Ok(text)),
+                    Some((_, commands)) if commands.is_empty() => {
+                        self.one_by_one_progress(format!("✓ no LED to set on a {model}"));
+                        self.one_by_one_done(Ok(format!("{text}, no LED to set on this model")));
+                    }
+                    Some((setting, commands)) => {
+                        if let Some(one) = &mut self.one {
+                            one.progress.push("… looking at the USB ports until the keyboard is back (it may restart)".to_string());
+                            one.led = Some(PendingLed { text, model, setting, commands, port: device.port_path.clone(), before: address, looks: 0 });
+                        }
+                        self.one_by_one_status(Some(Line::from("keys sent, LEDs next: leave the keyboard plugged in…")));
                     }
                 }
-                self.one_by_one_status(None);
+            }
+        }
+    }
+
+    /// Replaces the step in progress (`… `) of the keyboard being programmed by `line`.
+    fn one_by_one_progress(&mut self, line: String) {
+        let Some(one) = &mut self.one else { return };
+        if one.progress.last().is_some_and(|last| last.starts_with('…')) {
+            one.progress.pop();
+        }
+        one.progress.push(line);
+    }
+
+    /// The end of one keyboard's programming: its result, then the wait for its unplugging
+    /// (or for a new try).
+    fn one_by_one_done(&mut self, result: Result<String, String>) {
+        let Some(one) = &mut self.one else { return };
+        let ok = result.is_ok();
+        self.results[one.index] = Some(result);
+        one.seen = None;
+        one.led = None;
+        if ok {
+            one.uploaded += 1;
+            one.step = Step::Uploaded;
+        } else {
+            // Unplugging and plugging it again tries this entry again.
+            one.step = Step::Clear;
+        }
+        self.one_by_one_status(None);
+    }
+
+    /// Keys are in: once the keyboard is back on its port, sends its LED commands.
+    fn one_by_one_led(&mut self) {
+        let Some(led) = self.one.as_mut().and_then(|one| one.led.as_mut()) else { return };
+        led.looks += 1;
+        let looks = led.looks;
+        if looks < LED_SETTLE_LOOKS {
+            return;
+        }
+        let found = match &led.port {
+            Some(port) => address_on_port(&self.devices, port),
+            None => Some(led.before),
+        };
+        let Some(address) = found else {
+            if looks >= LED_GIVE_UP_LOOKS {
+                let text = led.text.clone();
+                self.one_by_one_progress("✗ the keyboard did not come back on its port".to_string());
+                self.one_by_one_done(Err(format!("{text}, but its LED is not set: the keyboard did not come back on its port")));
+            } else {
+                self.one_by_one_progress(format!("… looking at the USB ports until the keyboard is back (look {looks})"));
+            }
+            return;
+        };
+        let Some(led) = self.one.as_mut().and_then(|one| one.led.take()) else { return };
+        let moved = if address == led.before { "same address".to_string() } else { format!("was {}:{}", led.before.0, led.before.1) };
+        self.one_by_one_progress(format!("✓ keyboard list refreshed: back at {}:{} ({moved})", address.0, address.1));
+        let sent: Vec<String> = led.commands.iter().map(|args| format!("led {}", args.join(" "))).collect();
+        match self.send_leds(address, &led.model, &led.commands) {
+            Ok(()) => {
+                self.one_by_one_progress(format!("✓ LED {} sent ({})", led.setting, sent.join(" · ")));
+                self.one_by_one_done(Ok(format!("{}, LED {}", led.text, led.setting)));
+            }
+            Err(err) => {
+                self.one_by_one_progress(format!("✗ LED {} not sent", led.setting));
+                self.one_by_one_done(Err(format!("{}, but its LED is not set ({err})", led.text)));
             }
         }
     }
@@ -874,6 +1006,10 @@ impl SystemPage {
                     let mut lines = vec![first, Line::from(std::mem::take(&mut second))];
                     let led = Self::led_of(file, entry).map_or(String::new(), |led| format!("   led {led}"));
                     lines.push(Line::from(format!("    sends  {}{led}", sends(&entry.mapping))));
+                    for step in self.one.iter().filter(|one| one.index == i).flat_map(|one| &one.progress) {
+                        let line = Span::raw(format!("      {step}"));
+                        lines.push(Line::from(if step.starts_with('✓') { line.green() } else if step.starts_with('✗') { line.red() } else { line.fg(ACCENT) }));
+                    }
                     if let Some(result) = &self.results[i] {
                         lines.push(Line::from(match result {
                             Ok(text) => Span::raw(format!("  ✓ {text}")).green(),
@@ -1204,7 +1340,7 @@ keyboards:
         page.devices = vec![pad(250, "1-9.9")];
         page.tick();
         assert!(page.results[0].is_none(), "uploaded at first sight");
-        assert!(screen(&mut page).contains("Keyboard seen"));
+        assert!(screen(&mut page).contains("keyboard seen at 1:250"));
         page.tick();
         let text = screen(&mut page);
         assert!(text.contains("upload to 1:250 failed"), "{text}");
@@ -1275,7 +1411,7 @@ keyboards:
         // Red if the next entry were asked for while the uploaded keyboard is still
         // plugged in: it would receive the next player's keys too.
         let (mut page, _) = setup("one-next", vec![pad(250, "1-9.9")]);
-        page.one = Some(OneByOne { index: 0, step: Step::Uploaded, seen: None, uploaded: 1, skipped: 0 });
+        page.one = Some(OneByOne { index: 0, step: Step::Uploaded, seen: None, uploaded: 1, skipped: 0, progress: vec![], led: None });
         page.tick();
         page.tick();
         let text = screen(&mut page);
@@ -1501,5 +1637,69 @@ keyboards:
         assert_eq!(address_on_port(&devices, "1-1.1.3"), Some((1, 6)));
         assert_eq!(address_on_port(&devices, "1-1.1.4"), Some((1, 9)));
         assert_eq!(address_on_port(&devices, "1-1.1.1"), None);
+    }
+
+    fn pending_led(port: &str) -> PendingLed {
+        PendingLed {
+            text: "uploaded to the ch57x-2 at 1:249".into(),
+            model: "ch57x-2".into(),
+            setting: "off".into(),
+            commands: led_commands("off", "ch57x-2").unwrap(),
+            port: Some(port.into()),
+            before: (1, 249),
+            looks: 0,
+        }
+    }
+
+    #[test]
+    fn one_by_one_shows_each_step_of_the_keyboard_being_programmed() {
+        // Red if the page said nothing between "plug it in" and the final result.
+        let (mut page, _) = setup("one-steps", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.devices = vec![pad(250, "1-9.9")];
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("✓ keyboard seen at 1:250 (ch57x-2)"), "{text}");
+        assert!(text.contains("… sending the keys"), "{text}");
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("✗ keys not sent to 1:250"), "{text}");
+        assert!(!text.contains("… sending the keys"), "{text}");
+    }
+
+    #[test]
+    fn one_by_one_sends_the_leds_to_the_address_the_keyboard_came_back_at() {
+        // Red if the LEDs went at once (a pad that restarts is still listed at the address
+        // it is about to lose), or to the address from before the upload (1:249).
+        let (mut page, _) = setup("one-led-back", vec![pad(250, "1-9.9")]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.one.as_mut().unwrap().led = Some(pending_led("1-9.9"));
+        for _ in 1..LED_SETTLE_LOOKS {
+            page.tick();
+            assert!(page.results[0].is_none(), "LEDs sent before the keyboard settled");
+        }
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("keyboard list refreshed: back at 1:250 (was 1:249)"), "{text}");
+        assert!(text.contains("but its LED is not set (led 3 at 1:250"), "{text}");
+        assert!(text.contains("✗ LED off not sent"), "{text}");
+    }
+
+    #[test]
+    fn one_by_one_gives_up_the_leds_of_a_keyboard_that_does_not_come_back() {
+        // Red if the mode waited for ever: the page would be stuck on a pad that was
+        // unplugged before its LEDs were sent.
+        let (mut page, _) = setup("one-led-gone", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.one.as_mut().unwrap().led = Some(pending_led("1-9.9"));
+        for _ in 1..LED_GIVE_UP_LOOKS {
+            page.tick();
+        }
+        assert!(page.results[0].is_none());
+        assert!(screen(&mut page).contains("looking at the USB ports until the keyboard is back (look"));
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("the keyboard did not come back on its port"), "{text}");
+        assert!(page.one.as_ref().unwrap().led.is_none());
     }
 }

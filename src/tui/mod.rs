@@ -62,10 +62,18 @@ fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> 
             Ok(status) => Err(format!("{what} ended with {status}")),
             Err(err) => Err(format!("could not run sudo: {err}")),
         };
+        println!("  sending the keys…");
         let mut outcome = sudo(&job.upload_command(), "sudo upload");
+        if outcome.is_ok() {
+            println!("  ✓ keys sent");
+        }
         if outcome.is_ok() && job.led.is_some() {
             // A pad that restarts after the upload is at another address by now.
-            for (args, what) in job.led_commands(system::address_after_upload(job.port.as_deref(), job.address)) {
+            println!("  looking at the USB ports until the keyboard is back (it may restart)…");
+            let now = system::address_after_upload(job.port.as_deref(), job.address);
+            println!("  ✓ keyboard list refreshed: at {}:{} (was {address})", now.0, now.1);
+            for (args, what) in job.led_commands(now) {
+                println!("  sending led {}…", args[args.iter().position(|a| a == "led").map_or(0, |i| i + 1)..].join(" "));
                 outcome = sudo(&args, &what);
                 if outcome.is_err() {
                     break;
