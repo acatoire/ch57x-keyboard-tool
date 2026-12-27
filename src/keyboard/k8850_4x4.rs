@@ -46,7 +46,7 @@ impl Keyboard for Keyboard8850_4x4 {
         ];
 
         match expansion {
-            Macro::Behavior(_) => anyhow::bail!("taphold, double and repeat are not supported by this keyboard model"),
+            Macro::Behavior(_) => anyhow::bail!("taphold, double, repeat and once are not supported by this keyboard model"),
             Macro::Keyboard(KeyboardEvent(_, presses)) => {
                 let mut key_sequence = vec![];
 

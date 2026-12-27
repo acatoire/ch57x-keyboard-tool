@@ -500,7 +500,7 @@ layers:
     fn button_behaviors_can_be_typed_saved_and_shown() {
         use super::super::layout::{KeyLayout, Lang, System};
         let layout = KeyLayout { lang: Lang::Azerty, system: System::Mac };
-        for action in ["taphold(enter; cmd-c; 400)", "double(a; b)", "repeat(down; 60; 10)"] {
+        for action in ["taphold(enter; cmd-c; 400)", "double(a; b)", "repeat(down; 60; 10)", "taphold(enter; once(backspace); 500)"] {
             assert_eq!(check_action(action), Ok(()));
             assert_eq!(key_name_typed(action, &layout), None, "stored as typed");
             assert_eq!(layout.display(action), action);

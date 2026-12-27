@@ -239,12 +239,17 @@ These wrap one or two of the actions above. Durations are in milliseconds and op
 | `taphold(<short>; <long>; <threshold>)` | one action for a short press, another for a long one | 500 | 150–3000 |
 | `double(<single>; <double>; <window>)` | one action for a single press, another for a double one | 300 | 150–600 |
 | `repeat(<action>; <interval>; <count>)` | repeats while the button is held; count 0 means no limit | 120, 0 | 60–60000, 0–1000 |
+| `once(<key>)` | sends the key once, however long the button is held; alone or as an action of the others | | |
 
 - *taphold(enter; cmd-c)* — Enter, or copy when held for half a second
 - *double(play; next; 250)* — play/pause, or next track on a double press
 - *repeat(wheel(-1); 100)* — scrolls while held
 - *repeat(down; 60; 10)* — at most ten times
+- *taphold(enter; once(backspace))* — Enter, or a single Backspace on a long press
+
+Without `once`, a key stays down until the button is released, and the computer or phone repeats it
+as it does for any key held on a keyboard.
 
 Separate with semicolons: the comma separates the keys of a sequence. The button holds a single
-sequence, so only one of the two actions can be one. Keys are key positions here too: the `tui`
+sequence, so only one of the two actions can be one; `once` counts as a sequence. Keys are key positions here too: the `tui`
 does not convert them to your keyboard layout inside the parentheses.

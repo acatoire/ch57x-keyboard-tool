@@ -38,7 +38,7 @@ impl Config {
             if self.model.is_some_and(|model| model != KeyboardModel::Tezuo) {
                 let mut actions = buttons.iter().flatten().chain(knobs.iter().flat_map(|k| [&k.ccw, &k.press, &k.cw]).flatten());
                 if let Some(action) = actions.find(|m| matches!(m, Macro::Behavior(_))) {
-                    bail!("only the tezuo button supports taphold, double and repeat: {action}");
+                    bail!("only the tezuo button supports taphold, double, repeat and once: {action}");
                 }
             }
 

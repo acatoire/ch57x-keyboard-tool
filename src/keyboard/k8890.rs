@@ -20,7 +20,7 @@ impl Keyboard for Keyboard8890 {
         send_message(output, &[0x03, 0xfe, layer+1, 0x1, 0x1, 0, 0, 0, 0]);
 
         match expansion {
-            Macro::Behavior(_) => anyhow::bail!("taphold, double and repeat are not supported by this keyboard model"),
+            Macro::Behavior(_) => anyhow::bail!("taphold, double, repeat and once are not supported by this keyboard model"),
             Macro::Keyboard(KeyboardEvent(opts, presses)) => {
                 ensure!(opts.delay == 0, "delay feature is not supported by this keyboard model");
                 ensure!(presses.len() <= 5, "macro sequence is too long");

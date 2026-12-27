@@ -164,24 +164,33 @@ fn keyboard_event(s: &str) -> IResult<&str, KeyboardEvent> {
     parser(s)
 }
 
-/// `taphold(a; b)`, `double(a; b)`, `repeat(a)`, with optional numbers after the actions.
+/// `taphold(a; b)`, `double(a; b)`, `repeat(a)`, with optional numbers after the actions, and `once(a)`.
 fn behavior(s: &str) -> IResult<&str, Behavior> {
     let sep = |s| delimited(multispace0, char(';'), multispace0)(s);
     let number = |s| preceded(sep, map_res(digit1, str::parse::<u16>))(s);
 
     let tap_hold = map(
-        delimited(tag("taphold("), tuple((plain_macro, preceded(sep, plain_macro), opt(number))), char(')')),
+        delimited(tag("taphold("), tuple((action, preceded(sep, action), opt(number))), char(')')),
         |(tap, hold, ms)| Behavior::TapHold { tap, hold, threshold: ms.unwrap_or(Behavior::THRESHOLD) },
     );
     let double = map(
-        delimited(tag("double("), tuple((plain_macro, preceded(sep, plain_macro), opt(number))), char(')')),
+        delimited(tag("double("), tuple((action, preceded(sep, action), opt(number))), char(')')),
         |(single, double, ms)| Behavior::Double { single, double, window: ms.unwrap_or(Behavior::WINDOW) },
     );
     let repeat = map(
-        delimited(tag("repeat("), tuple((plain_macro, opt(number), opt(number))), char(')')),
+        delimited(tag("repeat("), tuple((action, opt(number), opt(number))), char(')')),
         |(action, ms, limit)| Behavior::Repeat { action, interval: ms.unwrap_or(Behavior::INTERVAL), limit: limit.unwrap_or(0) },
     );
-    alt((tap_hold, double, repeat))(s)
+    alt((tap_hold, double, repeat, once))(s)
+}
+
+fn once(s: &str) -> IResult<&str, Behavior> {
+    map(delimited(tag("once("), map(keyboard_event, Macro::Keyboard), char(')')), |key| Behavior::Once { key })(s)
+}
+
+/// What `taphold`, `double` and `repeat` take.
+fn action(s: &str) -> IResult<&str, Macro> {
+    alt((map(once, |b| Macro::Behavior(Box::new(b))), plain_macro))(s)
 }
 
 pub fn r#macro(s: &str) -> IResult<&str, Macro> {
@@ -246,10 +255,10 @@ mod tests {
             Macro::Behavior(Box::new(Behavior::Double { single: m("mute"), double: m("h,i"), window: 250 })),
         );
         assert_eq!(m("repeat(wheel(-1))"), m("repeat(wheel(-1); 120; 0)"));
-        for text in ["taphold(a; cmd-c; 400)", "double({delay(50)}a,b; click(left); 300)", "repeat(down; 60; 10)", "repeat(a; 120)"] {
+        for text in ["taphold(a; cmd-c; 400)", "double({delay(50)}a,b; click(left); 300)", "repeat(down; 60; 10)", "repeat(a; 120)", "once(cmd-c)", "taphold(enter; once(backspace); 500)"] {
             assert_eq!(m(text).to_string(), text);
         }
-        for text in ["taphold(a)", "double(a; b; c)", "repeat(a; b)", "repeat()", "repeat(repeat(a))", "taphold(a; b", "repeat(a; 70000)"] {
+        for text in ["taphold(a)", "double(a; b; c)", "repeat(a; b)", "repeat()", "repeat(repeat(a))", "taphold(a; b", "repeat(a; 70000)", "once()", "once(mute)", "once(once(a))"] {
             assert!(text.parse::<Macro>().is_err(), "{text}");
         }
     }
