@@ -1,0 +1,26 @@
+---
+name: macOS tests
+
+# Started by hand: GitHub can run out of macOS machines, and the job then fails after
+# 15 minutes without running, which turned every CI run red.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same version as ci.yml.
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      # One thread: libusb can abort on macOS when several tests open it at once.
+      - run: cargo "+$RUST_VERSION" test --locked -- --test-threads=1
