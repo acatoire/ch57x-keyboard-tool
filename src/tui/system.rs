@@ -183,30 +183,59 @@ pub struct SudoJob {
     pub mapping_path: PathBuf,
     /// The keyboard's model, for the `led` commands.
     pub model: Option<String>,
+    /// Where the keyboard is plugged: its address can change after the upload.
+    pub port: Option<String>,
     /// The LED setting of the entry, as written in the file, and its `led` commands for
     /// this keyboard: sent with sudo too, after the mapping.
     pub led: Option<(String, Vec<Vec<String>>)>,
 }
 
 impl SudoJob {
-    /// The tool's arguments for each command to run with sudo, in order: the upload, then
-    /// one `led` per LED command. The second value says what the command does, for errors.
-    pub fn commands(&self) -> Vec<(Vec<String>, String)> {
+    /// The tool's arguments for the upload to run with sudo.
+    pub fn upload_command(&self) -> Vec<String> {
         let address = format!("{}:{}", self.address.0, self.address.1);
-        let mut commands = vec![(
-            vec!["--address".to_string(), address.clone(), "upload".to_string(), self.mapping_path.display().to_string()],
-            "sudo upload".to_string(),
-        )];
-        for args in self.led.iter().flat_map(|(_, commands)| commands) {
-            let mut command = vec!["--address".to_string(), address.clone(), "led".to_string()];
-            if let Some(model) = &self.model {
-                command.extend(["--model".to_string(), model.clone()]);
-            }
-            command.extend(args.iter().cloned());
-            commands.push((command, format!("keys uploaded, but sudo led {}", args.join(" "))));
-        }
-        commands
+        vec!["--address".to_string(), address, "upload".to_string(), self.mapping_path.display().to_string()]
     }
+
+    /// The tool's arguments for each `led` command to run with sudo after the upload, for
+    /// the keyboard at `address` (see `address_after_upload`). The second value says what
+    /// the command does, for errors.
+    pub fn led_commands(&self, address: (u8, u8)) -> Vec<(Vec<String>, String)> {
+        let address = format!("{}:{}", address.0, address.1);
+        self.led
+            .iter()
+            .flat_map(|(_, commands)| commands)
+            .map(|args| {
+                let mut command = vec!["--address".to_string(), address.clone(), "led".to_string()];
+                if let Some(model) = &self.model {
+                    command.extend(["--model".to_string(), model.clone()]);
+                }
+                command.extend(args.iter().cloned());
+                (command, format!("keys uploaded, but sudo led {} at {address}", args.join(" ")))
+            })
+            .collect()
+    }
+}
+
+/// The keyboard plugged into `port`, among `devices`: a ch57x-1 leaves the bus after an
+/// upload and comes back at another address, so its old address no longer reaches it.
+pub fn address_on_port(devices: &[ListedDevice], port: &str) -> Option<(u8, u8)> {
+    devices.iter().find(|d| !d.models.is_empty() && d.port_path.as_deref() == Some(port)).map(|d| (d.bus, d.address))
+}
+
+/// The address of the keyboard on `port` once an upload to it is over: waits for a pad
+/// that restarts to be back, for a few seconds. `before` when it cannot be found again.
+pub fn address_after_upload(port: Option<&str>, before: (u8, u8)) -> (u8, u8) {
+    let Some(port) = port else { return before };
+    // A pad that restarts is still listed for a moment after the upload.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    for _ in 0..12 {
+        if let Some(address) = crate::list::list_devices(false).ok().and_then(|devices| address_on_port(&devices, port)) {
+            return address;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    before
 }
 
 /// Where the one-by-one mode stands for the entry it asks for.
@@ -383,7 +412,7 @@ impl SystemPage {
             let commands = led_commands(setting, model.as_deref().unwrap_or("")).ok()?;
             (!commands.is_empty()).then(|| (setting.to_string(), commands))
         });
-        SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path, model, led }
+        SudoJob { index, name: entry.name.clone(), address: (device.bus, device.address), mapping_path, model, port: device.port_path.clone(), led }
     }
 
     /// The LED setting of an entry: its own, else the file's.
@@ -408,7 +437,9 @@ impl SystemPage {
             return Ok(format!("{text}, no LED to set on this model"));
         }
         let mut devel = self.devel.clone();
-        devel.address = Some((device.bus, device.address));
+        let before = (device.bus, device.address);
+        // Not in unit tests, which have no USB bus to look at.
+        devel.address = Some(if self.scan { address_after_upload(device.port_path.as_deref(), before) } else { before });
         for args in commands {
             let sent = args.join(" ");
             if let Err(err) = crate::set_led(&devel, model.parse().ok(), args) {
@@ -1440,10 +1471,11 @@ keyboards:
         page.results[0] = Some(Err("upload to 1:250 failed: claim interface: Access denied (insufficient permissions)".into()));
         page.handle_key(key(KeyCode::Char('S')));
         let jobs = page.take_sudo_request().expect("S asks the app for sudo");
-        let commands: Vec<String> = jobs[0].commands().into_iter().map(|(args, _)| args.join(" ")).collect();
-        assert_eq!(commands.len(), 4, "{commands:?}");
-        assert!(commands[0].starts_with("--address 1:250 upload "), "{commands:?}");
-        assert_eq!(commands[1..], ["--address 1:250 led --model ch57x-1 0 off", "--address 1:250 led --model ch57x-1 1 off", "--address 1:250 led --model ch57x-1 2 off"]);
+        assert!(jobs[0].upload_command().join(" ").starts_with("--address 1:250 upload "));
+        assert_eq!(jobs[0].port.as_deref(), Some("1-9.9"));
+        // The LED commands go to the address the pad has after the upload, not before.
+        let commands: Vec<String> = jobs[0].led_commands((1, 7)).into_iter().map(|(args, _)| args.join(" ")).collect();
+        assert_eq!(commands, ["--address 1:7 led --model ch57x-1 0 off", "--address 1:7 led --model ch57x-1 1 off", "--address 1:7 led --model ch57x-1 2 off"]);
         let outcomes = jobs.into_iter().map(|job| (job, Ok(()))).collect();
         page.sudo_finished(outcomes);
         assert!(screen(&mut page).contains("uploaded with sudo to 1:250, LED off"));
@@ -1457,6 +1489,17 @@ keyboards:
         page.note_denied();
         page.handle_key(key(KeyCode::Char('S')));
         let jobs = page.take_sudo_request().unwrap();
-        assert_eq!(jobs[0].commands().len(), 1);
+        assert!(jobs[0].led_commands((1, 250)).is_empty());
+    }
+
+    #[test]
+    fn a_keyboard_is_found_again_by_its_port_after_its_address_changed() {
+        // Red if the LED commands kept the address from before the upload: a ch57x-1
+        // restarts after an upload and comes back at another address (1:5 then 1:6, seen
+        // 2026-12-27), so "led" answered "device not found".
+        let devices = vec![pad(6, "1-1.1.3"), pad(9, "1-1.1.4")];
+        assert_eq!(address_on_port(&devices, "1-1.1.3"), Some((1, 6)));
+        assert_eq!(address_on_port(&devices, "1-1.1.4"), Some((1, 9)));
+        assert_eq!(address_on_port(&devices, "1-1.1.1"), None);
     }
 }

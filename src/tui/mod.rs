@@ -57,15 +57,19 @@ fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> 
         let address = format!("{}:{}", job.address.0, job.address.1);
         println!("→ {} at {address}", job.name);
         // The upload, then the LED commands of the file: the first failure stops this keyboard.
-        let mut outcome = Ok(());
-        for (args, what) in job.commands() {
-            outcome = match std::process::Command::new("sudo").arg(&exe).args(&args).status() {
-                Ok(status) if status.success() => Ok(()),
-                Ok(status) => Err(format!("{what} ended with {status}")),
-                Err(err) => Err(format!("could not run sudo: {err}")),
-            };
-            if outcome.is_err() {
-                break;
+        let sudo = |args: &[String], what: &str| match std::process::Command::new("sudo").arg(&exe).args(args).status() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{what} ended with {status}")),
+            Err(err) => Err(format!("could not run sudo: {err}")),
+        };
+        let mut outcome = sudo(&job.upload_command(), "sudo upload");
+        if outcome.is_ok() && job.led.is_some() {
+            // A pad that restarts after the upload is at another address by now.
+            for (args, what) in job.led_commands(system::address_after_upload(job.port.as_deref(), job.address)) {
+                outcome = sudo(&args, &what);
+                if outcome.is_err() {
+                    break;
+                }
             }
         }
         outcomes.push((job, outcome));
