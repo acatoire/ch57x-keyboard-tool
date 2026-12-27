@@ -341,7 +341,7 @@ impl Display for MouseAction {
                 write!(f, "drag({},{},{})", buttons.iter().format("+"), dx, dy)?;
             }
             MouseAction::Click(buttons) => {
-                write!(f, "{}", buttons.iter().format("+"))?;
+                write!(f, "click({})", buttons.iter().format("+"))?;
             }
             MouseAction::Wheel(value) => {
                 write!(f, "wheel({})", value)?;
@@ -380,6 +380,37 @@ pub enum Macro {
     Media(MediaCode),
     #[allow(unused)]
     Mouse(MouseEvent),
+    /// Only the tezuo button has these.
+    Behavior(Box<Behavior>),
+}
+
+/// How a press of the button runs its action(s). Durations are in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Behavior {
+    /// One action for a short press, another for a long one.
+    TapHold { tap: Macro, hold: Macro, threshold: u16 },
+    /// One action for a single press, another for a double one.
+    Double { single: Macro, double: Macro, window: u16 },
+    /// The action again and again while held, `limit` times at most (0: no limit).
+    Repeat { action: Macro, interval: u16, limit: u16 },
+}
+
+impl Behavior {
+    // The values the button comes with.
+    pub const THRESHOLD: u16 = 500;
+    pub const WINDOW: u16 = 300;
+    pub const INTERVAL: u16 = 120;
+}
+
+impl Display for Behavior {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TapHold { tap, hold, threshold } => write!(f, "taphold({tap}; {hold}; {threshold})"),
+            Self::Double { single, double, window } => write!(f, "double({single}; {double}; {window})"),
+            Self::Repeat { action, interval, limit: 0 } => write!(f, "repeat({action}; {interval})"),
+            Self::Repeat { action, interval, limit } => write!(f, "repeat({action}; {interval}; {limit})"),
+        }
+    }
 }
 
 impl Macro {
@@ -388,6 +419,8 @@ impl Macro {
             Macro::Keyboard(_) => 1,
             Macro::Media(_) => 2,
             Macro::Mouse(_) => 3,
+            // No such kind in the ch57x protocols: each driver refuses it.
+            Macro::Behavior(_) => 0,
         }
     }
 }
@@ -416,6 +449,7 @@ impl Display for Macro {
             Macro::Mouse(event) => {
                 write!(f, "{}", event)
             }
+            Macro::Behavior(behavior) => write!(f, "{behavior}"),
         }
     }
 }
@@ -429,7 +463,7 @@ fn discard_trailing_zeroes(s: &[u8]) -> &[u8] {
 #[cfg(test)]
 #[track_caller]
 fn assert_messages(actual: &[u8], expected: &[&[u8]]) {
-    assert!(actual.len() % 64 == 0);
+    assert!(actual.len().is_multiple_of(64));
     assert_eq!(actual.len() / 64, expected.len(),
         "expected number of messages: {}, actual: {}", expected.len(), actual.len() / 64);
 
@@ -443,6 +477,21 @@ fn assert_messages(actual: &[u8], expected: &[&[u8]]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ch57x_drivers_refuse_behaviors() {
+        let drivers: [Box<dyn Keyboard>; 3] = [
+            Box::new(k884x::Keyboard884x::new(3, 1).unwrap()),
+            Box::new(k8890::Keyboard8890::new()),
+            Box::new(k8850_4x4::Keyboard8850_4x4::new()),
+        ];
+        for driver in drivers {
+            for action in ["taphold(a; b)", "double(a; b)", "repeat(a)"] {
+                let err = driver.bind_key(0, Key::Button(0), &action.parse().unwrap(), &mut Vec::new()).unwrap_err();
+                assert!(err.to_string().contains("not supported"), "{err}");
+            }
+        }
+    }
 
     #[test]
     fn display_macro_with_delay() {

@@ -1,1 +1,5 @@
 /target
+
+# Interface state of a mappings folder, per machine
+.system
+.uploaded/

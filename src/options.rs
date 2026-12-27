@@ -14,7 +14,7 @@ pub struct Options {
     pub devel_options: DevelOptions,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone, Default)]
 #[clap(version, next_help_heading = "Internal options (use with caution)")]
 pub struct DevelOptions {
     #[arg(long, value_parser=hex_or_decimal)]
@@ -49,6 +49,12 @@ fn parse_address(s: &str) -> std::result::Result<(u8, u8), nom::error::Error<Str
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// List connected keyboards: model, USB address, interfaces
+    List(ListCommand),
+
+    /// Interactive terminal interface: run commands, edit and upload keyboard configs
+    Tui(TuiCommand),
+
     /// Show supported keys and modifiers
     ShowKeys,
 
@@ -58,12 +64,37 @@ pub enum Command {
     /// Upload key mappings from stdin to device
     Upload(ConfigParams),
 
+    /// Print the mapping a keyboard holds, as a config file (tezuo button only)
+    Read,
+
     /// Select LED backlight mode
     Led(LedCommand),
 
     /// Test LED mode specification without device initialization (hidden command)
     #[command(hide = true)]
     TestLed(TestLedCommand),
+}
+
+#[derive(Parser)]
+pub struct ListCommand {
+    /// List every USB device, not only the known keyboards
+    #[arg(long)]
+    pub all: bool,
+
+    /// Print JSON instead of text
+    #[arg(long)]
+    pub json: bool,
+
+    /// Every detail: interfaces, endpoints, strings, per-port counters
+    #[arg(long, short)]
+    pub advanced: bool,
+}
+
+#[derive(Parser)]
+pub struct TuiCommand {
+    /// Folder holding the mapping files edited from the interface
+    #[arg(long, default_value = ".")]
+    pub dir: std::path::PathBuf,
 }
 
 #[derive(Parser)]

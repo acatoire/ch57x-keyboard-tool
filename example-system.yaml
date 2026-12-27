@@ -1,0 +1,32 @@
+# A system file: several keyboards, each with its mapping, uploaded together from the System page.
+# A keyboard is found by its serial number when it has one, else by the USB port it is plugged into
+# (`port` is filled by the page's assign action). A full example: samples/mythic-keys.yaml.
+name: Two pads on one hub
+keyboards:
+  - name: Left pad
+    port: "1-1.3"
+    mapping:
+      model: ch57x-2
+      orientation: normal
+      rows: 1
+      columns: 3
+      knobs: 1
+      layers:
+        - buttons:
+            - ["a", "b", "c"]
+          knobs:
+            - ccw: "volumedown"
+              press: "mute"
+              cw: "volumeup"
+  - name: One-key button
+    serial: "EB60121120051103"
+    mapping:
+      model: ch57x-3
+      orientation: normal
+      rows: 1
+      columns: 1
+      knobs: 0
+      layers:
+        - buttons:
+            - ["enter"]
+          knobs: []

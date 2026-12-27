@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Support the one-key TEZUO button (`1209:55b3`, `model: tezuo`), with a `read` command that
+  prints the mapping it holds, and actions of its own: `taphold(a; b)`, `double(a; b)` and
+  `repeat(a)`
+- Add `tui` command: terminal interface to run every command, and to edit, save and
+  upload the mapping of each detected keyboard
+- `list` also shows the USB hubs: power, devices per port and, on macOS, per-port
+  connect / enumeration-failure / over-current counters
+- `list` is short by default (one line per keyboard and hub port); `--advanced` gives
+  every detail
+- `tui`: LED page with the modes of each model explained; the editor compares the open
+  mapping with the last upload to that keyboard, and turns `+` / `-` into the keypad keys `numpadplus` / `numpadminus`
+- `tui`: keyboard layout selector (QWERTY / AZERTY, PC / Mac): typed characters are
+  stored as the keys that type them, and cells show what they type
+- `tui`: system page: one file for several keyboards (name, port or serial, mapping),
+  every plugged one uploaded at once, unclaimed pads assigned from the page
+
+- Add `list` command: connected keyboards with their model, `--address`, port path,
+  serial number and HID interfaces (`--json`, `--all`)
+
 - Add screen brightness and web page media keys (`screenbrightnessup`,
   `screenbrightnessdown`, `webpagehome`, `webpageback`, `webpageforward`)
 

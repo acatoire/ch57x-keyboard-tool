@@ -1,0 +1,9 @@
+model: tezuo
+orientation: normal
+rows: 1
+columns: 1
+knobs: 0
+layers:
+  - buttons:
+      - ["taphold(enter; backspace; 500)"]
+    knobs: []

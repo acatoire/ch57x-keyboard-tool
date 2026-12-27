@@ -11,6 +11,8 @@
     * [Build it yourself](#build-it-yourself)
 * [Usage](#usage)
     * [Commands and options](#commands-and-options)
+    * [Find the connected keyboard](#find-the-connected-keyboard)
+    * [Interactive interface](#interactive-interface)
     * [Validate the config file](#validate-the-config-file)
     * [Upload the config to the keyboard](#upload-the-config-to-the-keyboard)
     * [Change LED configuration](#change-led-configuration)
@@ -62,6 +64,9 @@ Keyboard with following vendor/product IDs are supported: `1189:8890`, `1189:884
 
 For more details, refer to the [Supported Macro Keyboards](#supported-macro-keyboards) section.
 
+The one-key TEZUO button (`1209:55b3`, "USB Key Control") is also supported, although it is
+not a ch57x: see [TEZUO button](#tezuo-button).
+
 ## Installation
 
 There are two ways to download the keyboard utility: getting a prebuilt release or building it yourself.
@@ -84,12 +89,95 @@ Install [USBDK](https://github.com/daynix/UsbDk/releases).
 
 ## Usage
 
-1. Connect the keyboard to the computer with a USB cable.
+1. Connect the keyboard to the computer with a USB cable, and check it is seen with `./ch57x-keyboard-tool list`.
 2. Study [available actions](doc/actions.md).
 2. Create a configuration file based on the provided [example-mapping.yaml](example-mapping.yaml).
 3. Validate the configuration file.
 4. Upload the configuration to the keyboard.
 5. Done! 🎉
+
+### Find the connected keyboard
+
+```sh
+./ch57x-keyboard-tool list
+```
+
+Shows one line per connected keyboard (model, port path, `--address`, serial number),
+then the USB hubs and what is plugged into them. `--advanced` (`-a`) gives every detail
+of each keyboard the tool knows: VID:PID, possible `model`, the
+`--address` to pass when several identical keyboards are plugged in, the physical port
+path (which, unlike the address, survives a replug), serial number, HID interfaces and
+the interface used for programming. A second section lists the USB hubs: how each is
+powered, what is plugged into each port and, on macOS, the per-port counters (connects,
+enumeration failures, over-currents) that tell a power or cable problem from a keyboard
+problem. `--json` prints the same as JSON (`{"keyboards": [...], "hubs": [...]}`);
+`--all` lists every USB device, handy for a keyboard with an unknown product ID.
+
+```
+1189:8890  Bus 001 Address 004  model: ch57x-2
+  --address:     1:4
+  port path:     1-1.3
+  manufacturer:  -
+  product:       -
+  serial number: none
+  interface #0:  HID keyboard (boot)  [0x81 in 64B]
+  interface #1:  HID  [0x02 out 64B]
+  interface #2:  HID  [0x83 in 4B]
+  interface #3:  HID mouse (boot)  [0x82 in 4B]
+  ch57x-2: programs through interface #1, endpoint 0x02
+```
+
+### Interactive interface
+
+```sh
+./ch57x-keyboard-tool tui --dir path/to/mappings
+```
+
+A terminal interface over the other commands, for macOS, Linux and Windows:
+
+* **Home** lists every command (list keyboards, show keys, validate, upload, LED mode)
+  and runs it in place, with its output on the right. "List keyboards" shows the
+  keyboards with the hubs below them; `a` switches to the advanced view, where
+  Keyboards and Hubs get a tab each (`←` `→`).
+* **Edit keyboard configs** lists the detected keyboards and opens the mapping file of
+  the selected one: buttons and knob actions in a grid, one layer at a time. Each
+  action is checked as you type; `s` saves (and validates), `u` saves and uploads to
+  that keyboard only, `n` creates a new mapping, `o` opens another file (e.g. one
+  shared by identical pads), `+` / `-` add or remove a layer. A symbol typed as is
+  (`+`, `-`) becomes the keypad key (`numpadplus`, `numpadminus`), also in files opened:
+  keypad keys type the same character on every layout, AZERTY included.
+* The pad sends key positions, named after a US QWERTY keyboard; your computer's layout
+  decides what each one types (the `q` position types `a` on AZERTY). Pick your keyboard
+  with `L`: QWERTY or AZERTY, PC or Mac (saved in `--dir/.layout`; on macOS the first
+  guess comes from the current input source). Then type the character you want in a
+  cell (`a`, `cmd-a`, `1`): it is stored as the key that types it, and the grid shows
+  each cell as what it types. The test area reads what arrives with the same layout.
+* A pad cannot be read back, so each upload is recorded in `--dir/.uploaded/`, per
+  keyboard. Opening a keyboard compares its mapping with that record: same, or which
+  cells differ (in yellow, with what the keyboard holds under the selected cell).
+* `t` opens a test area: press the pad's keys and turn its knob, and the interface shows
+  what arrived and lights up the cell that sent it. Media keys (volume, play) never
+  reach a terminal, and letters arrive as the OS layout types them (AZERTY swaps `q`/`a`).
+* With unsaved changes, `Esc` asks first: `s` saves, `Esc` again leaves without saving.
+* **LED mode** lists the keyboards and the LED modes of the selected one, each with
+  what it turns on, its colour and layer where the model has them, and the `led`
+  command it sends. `Enter` applies it to that keyboard only.
+* **Program a system** opens one file that describes several keyboards (see
+  [`example-system.yaml`](example-system.yaml), and [`samples/mythic-keys.yaml`](samples/mythic-keys.yaml) for a full controller): a `name` per keyboard, where it is
+  plugged (`port`, or `serial` for pads that report one) and its `mapping`, in the same
+  format as a mapping file. The page lists each keyboard, plugged in or not and whether
+  it matches its last upload; `u` uploads every plugged keyboard of the file in turn
+  (one failure does not stop the others), and plugged keyboards the file does not
+  describe are listed apart and never uploaded. `a` gives the selected keyboard the
+  port of a plugged, unclaimed pad and saves the file (its leading comments are kept).
+  To tell two identical pads apart, unplug one and press `l`. The last file opened is
+  remembered in `--dir/.system`.
+* `r` on the home page restarts the interface, picking up a freshly built binary.
+
+Each keyboard gets its own file in `--dir` (default: the current folder), named after
+its model and serial number, or its USB port path when it has none
+(`ch57x-2-port1-1.3.yaml`): keep identical pads plugged into the same ports. Files
+written by the interface lose their comments.
 
 ### Create configuration file
 
@@ -114,6 +202,46 @@ You may also get list of supported key names using:
 ```sh
 ./ch57x-keyboard-tool upload your-config.yaml
 ```
+
+### TEZUO button
+
+Use `model: tezuo` with one row, one column, no knob and one layer:
+
+```yaml
+model: tezuo
+orientation: normal
+rows: 1
+columns: 1
+knobs: 0
+layers:
+  - buttons:
+      - ["cmd-shift-m"]
+    knobs: []
+```
+
+* Unlike the other keyboards it can be read back: `./ch57x-keyboard-tool read` prints its
+  mapping as a config file.
+* `upload` first saves the current configuration to a temporary file (its path is printed),
+  then writes, and reads the button again to check the result. It needs no `sudo` on macOS.
+* Supported: a key with modifiers, a sequence (32 bytes: about 32 plain keys, fewer with
+  modifiers or a delay), media keys, mouse click, wheel and move. Not supported: drag, mouse
+  actions with a modifier. A modifier alone (`cmd`) depends on the button's firmware.
+* Long press, double press and repeat: see
+  [Button behaviors](doc/actions.md#button-behaviors-tezuo-button-only).
+* Toggle, press/release and chords can only be set on the
+  [vendor's page](https://tezuo.com.cn/key/) (Chrome or a Chromium browser). An upload replaces
+  them.
+* Close the vendor's page before an upload: it polls the button, and the upload may refuse to start.
+* Plug in one button at a time. The ten-key board with the same USB ID is not supported.
+
+### Permissions on macOS
+
+The 3 keys + knob keyboard (`1189:8890`) uploads without `sudo`. The 1-key keyboard
+`514c:8850` (`ch57x-3`) is programmed through a HID interface that macOS holds: without
+`sudo` its upload fails with `claim interface: Access denied (insufficient permissions)`.
+On the System page of the `tui`, `S` then retries the refused uploads with `sudo` without
+leaving the tool: the screen gives way to the terminal, sudo asks for your password, and the
+page comes back with the result.
 
 ### Permissions on Linux
 
@@ -158,7 +286,11 @@ Backlight additionally supports *white*.
 
 #### 0x8890
 
-Set the LED to the first mode (likely "Steady on")
+The LED effects are fixed in the firmware: the command only sends the mode number (one byte).
+Seen on our pads: `1` lights a random colour on each key press then fades, `2` is an always-on
+rainbow chaser, `3` to `5` turn the LED off. The LED page of the `tui` can send any value from
+0 to 255 ("Search modes": each Enter sends the number, then moves to the next), to look for
+effects behind untried numbers.
 
 ```sh
 ./ch57x-keyboard-tool led 1
@@ -225,7 +357,10 @@ Commands and their descriptions:
 
 | Command                | Description                                               |
 | ---------------------- | --------------------------------------------------------- |
+| `list`                 | List connected keyboards (`--json`, `--all`)              |
+| `tui`                  | Interactive interface: run commands, edit and upload maps |
 | `show-keys`            | Display a list of all supported keys and modifiers        |
+| `read`                 | Print the mapping held by the TEZUO button                |
 | `validate`             | Validate key mappings config from stdin                   |
 | `upload`               | Upload key mappings from stdin to the device              |
 | `led`                  | Configure LED backlight (model-specific arguments)        |
@@ -247,11 +382,15 @@ When reporting an issue, please include diagnostics such as the list of attached
 
 ### How to find and list connected USB devices
 
+On any system: `./ch57x-keyboard-tool list --all --json`.
+
 #### macOS
 
 ```sh
 system_profiler SPUSBDataType
 ```
+
+On macOS 26 and later `SPUSBDataType` prints nothing: use `system_profiler SPUSBHostDataType`.
 
 or
 
