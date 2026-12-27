@@ -177,6 +177,13 @@ struct Timings {
 }
 
 impl Timings {
+    const DEFAULT: Self = Self {
+        interval: Behavior::INTERVAL,
+        threshold: Behavior::THRESHOLD,
+        window: Behavior::WINDOW,
+        limit: 0,
+    };
+
     fn from_wire(wire: &Wire) -> Self {
         Self {
             interval: u16::from_le_bytes([wire[17], wire[18]]),
@@ -200,16 +207,17 @@ impl Timings {
     }
 }
 
-/// The configuration that runs `action`, keeping the lamp, debounce and unused timings
-/// of `current`.
+/// The configuration that runs `action`, keeping the lamp and debounce of `current`.
+/// Timings the action does not use go back to their defaults, so that a mapping always
+/// gives the same configuration.
 fn encode(action: &Macro, current: &Wire) -> Result<Wire> {
     let mut wire = *current;
     let mut steps = None;
     let mut secondary = [0; 8];
+    let mut timings = Timings::DEFAULT;
     let (behavior, primary) = match action {
         Macro::Behavior(behavior) => {
-            let mut timings = Timings::from_wire(current);
-            let encoded = match behavior.as_ref() {
+            match behavior.as_ref() {
                 Behavior::TapHold { tap, hold, threshold } => {
                     ensure!((150..=3000).contains(threshold), "the taphold threshold must be 150 to 3000 ms");
                     timings.threshold = *threshold;
@@ -231,10 +239,7 @@ fn encode(action: &Macro, current: &Wire) -> Result<Wire> {
                     timings.limit = *limit;
                     (BEHAVIOR_REPEAT, encode_action(action, &mut steps)?)
                 }
-            };
-            // Only here: the bytes of a plain action stay as the button gave them.
-            wire[17..23].copy_from_slice(&timings.to_bytes());
-            encoded
+            }
         }
         action => {
             let primary = encode_action(action, &mut steps)?;
@@ -244,6 +249,7 @@ fn encode(action: &Macro, current: &Wire) -> Result<Wire> {
     wire[0] = (wire[0] & !7) | behavior;
     wire[1..9].copy_from_slice(&primary);
     wire[9..17].copy_from_slice(&secondary);
+    wire[17..23].copy_from_slice(&timings.to_bytes());
     wire[23..57].fill(0);
     if let Some((count, steps)) = steps {
         wire[23..25].copy_from_slice(&[1, count]);
@@ -271,7 +277,10 @@ fn decode(wire: &Wire) -> Option<Macro> {
         BEHAVIOR_DOUBLE => behavior(Behavior::Double { single: primary, double: secondary()?, window: timings.window }),
         _ => return None,
     };
-    (encode(&action, wire).ok()? == *wire).then_some(action)
+    // Timings may differ: `action` has those in use, the others do nothing.
+    let mut encoded = encode(&action, wire).ok()?;
+    encoded[17..23].copy_from_slice(&wire[17..23]);
+    (encoded == *wire).then_some(action)
 }
 
 fn decode_action(bytes: &[u8], wire: &Wire) -> Option<Macro> {
@@ -597,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn encodes_each_kind_of_action_and_keeps_timings() {
+    fn encodes_each_kind_of_action() {
         for (action, bytes) in [
             ("f13", vec![1, 104]),
             ("ctrl-shift-a", vec![1, 4, 3]),
@@ -663,6 +672,17 @@ mod tests {
             let layers = config.render().unwrap();
             assert_eq!(single_button(&layers).unwrap(), &action.parse().unwrap(), "{action}");
         }
+    }
+
+    #[test]
+    fn going_back_to_a_plain_action_leaves_no_trace() {
+        let repeat = encoded("repeat(b; 200; 5)").unwrap();
+        assert_eq!(encode(&"enter".parse().unwrap(), &repeat).unwrap(), factory());
+
+        // Unused timings, as the vendor's page may leave them, do not hide the action.
+        let mut leftover = factory();
+        leftover[17..23].copy_from_slice(&repeat[17..23]);
+        assert_eq!(decode(&leftover), Some("enter".parse().unwrap()));
     }
 
     #[test]
