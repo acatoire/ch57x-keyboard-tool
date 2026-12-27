@@ -35,6 +35,13 @@ impl Config {
             let buttons = reorient_grid(self.orientation, self.rows as usize, self.columns as usize, layer.buttons);
             let knobs = reorient_row(self.orientation, layer.knobs);
 
+            if self.model.is_some_and(|model| model != KeyboardModel::Tezuo) {
+                let mut actions = buttons.iter().flatten().chain(knobs.iter().flat_map(|k| [&k.ccw, &k.press, &k.cw]).flatten());
+                if let Some(action) = actions.find(|m| matches!(m, Macro::Behavior(_))) {
+                    bail!("only the tezuo button supports taphold, double and repeat: {action}");
+                }
+            }
+
             if is_limited {
                 let macro_with_modifiers_beside_first_key = buttons.iter().flatten().find(|macro_| {
                     match macro_ {

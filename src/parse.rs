@@ -6,10 +6,10 @@
 //! or as parameters for functions mentioned above.
 
 use nom::{
-    IResult, InputLength, Parser, branch::alt, bytes::complete::tag, character::complete::{alpha1, alphanumeric1, char, digit1}, combinator::{all_consuming, cut, map, map_res, opt, recognize, value}, error::ParseError, multi::{fold_many0, separated_list0, separated_list1}, sequence::{delimited, pair, separated_pair, terminated, tuple}
+    IResult, InputLength, Parser, branch::alt, bytes::complete::tag, character::complete::{alpha1, alphanumeric1, char, digit1, multispace0}, combinator::{all_consuming, cut, map, map_res, opt, recognize, value}, error::ParseError, multi::{fold_many0, separated_list0, separated_list1}, sequence::{delimited, pair, preceded, separated_pair, terminated, tuple}
 };
 
-use crate::keyboard::{Accord, Code, Macro, MediaCode, Modifier, Modifiers, MouseAction, MouseButton, MouseButtons, MouseEvent, MouseModifier, WellKnownCode, KeyboardEvent, MacroOptions};
+use crate::keyboard::{Accord, Code, Macro, MediaCode, Modifier, Modifiers, MouseAction, MouseButton, MouseButtons, MouseEvent, MouseModifier, WellKnownCode, KeyboardEvent, MacroOptions, Behavior};
 
 use std::str::FromStr;
 
@@ -164,7 +164,31 @@ fn keyboard_event(s: &str) -> IResult<&str, KeyboardEvent> {
     parser(s)
 }
 
+/// `taphold(a; b)`, `double(a; b)`, `repeat(a)`, with optional numbers after the actions.
+fn behavior(s: &str) -> IResult<&str, Behavior> {
+    let sep = |s| delimited(multispace0, char(';'), multispace0)(s);
+    let number = |s| preceded(sep, map_res(digit1, str::parse::<u16>))(s);
+
+    let tap_hold = map(
+        delimited(tag("taphold("), tuple((plain_macro, preceded(sep, plain_macro), opt(number))), char(')')),
+        |(tap, hold, ms)| Behavior::TapHold { tap, hold, threshold: ms.unwrap_or(Behavior::THRESHOLD) },
+    );
+    let double = map(
+        delimited(tag("double("), tuple((plain_macro, preceded(sep, plain_macro), opt(number))), char(')')),
+        |(single, double, ms)| Behavior::Double { single, double, window: ms.unwrap_or(Behavior::WINDOW) },
+    );
+    let repeat = map(
+        delimited(tag("repeat("), tuple((plain_macro, opt(number), opt(number))), char(')')),
+        |(action, ms, limit)| Behavior::Repeat { action, interval: ms.unwrap_or(Behavior::INTERVAL), limit: limit.unwrap_or(0) },
+    );
+    alt((tap_hold, double, repeat))(s)
+}
+
 pub fn r#macro(s: &str) -> IResult<&str, Macro> {
+    alt((map(behavior, |b| Macro::Behavior(Box::new(b))), plain_macro))(s)
+}
+
+fn plain_macro(s: &str) -> IResult<&str, Macro> {
     let mut parser = alt((
         map(mouse_event, Macro::Mouse),
         map(media_code, Macro::Media),
@@ -207,8 +231,28 @@ where
 mod tests {
     use crate::keyboard::{
         Accord, Code, Macro, MediaCode, Modifier, Modifiers, MouseAction, MouseButton, MouseEvent, MouseModifier, WellKnownCode,
-        KeyboardEvent, MacroOptions,
+        KeyboardEvent, MacroOptions, Behavior,
     };
+
+    #[test]
+    fn parse_behaviors() {
+        let m = |s: &str| s.parse::<Macro>().unwrap();
+        assert_eq!(
+            m("taphold(a; cmd-c)"),
+            Macro::Behavior(Box::new(Behavior::TapHold { tap: m("a"), hold: m("cmd-c"), threshold: 500 })),
+        );
+        assert_eq!(
+            m("double(mute;h,i;250)"),
+            Macro::Behavior(Box::new(Behavior::Double { single: m("mute"), double: m("h,i"), window: 250 })),
+        );
+        assert_eq!(m("repeat(wheel(-1))"), m("repeat(wheel(-1); 120; 0)"));
+        for text in ["taphold(a; cmd-c; 400)", "double({delay(50)}a,b; click(left); 300)", "repeat(down; 60; 10)", "repeat(a; 120)"] {
+            assert_eq!(m(text).to_string(), text);
+        }
+        for text in ["taphold(a)", "double(a; b; c)", "repeat(a; b)", "repeat()", "repeat(repeat(a))", "taphold(a; b", "repeat(a; 70000)"] {
+            assert!(text.parse::<Macro>().is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn parse_custom_code() {

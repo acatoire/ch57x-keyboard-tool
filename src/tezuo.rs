@@ -22,7 +22,7 @@ use strum::IntoEnumIterator as _;
 
 use crate::config::{FlatLayer, KeyboardModel};
 use crate::keyboard::{
-    Accord, Code, KeyboardEvent, Macro, MacroOptions, MediaCode, Modifiers, MouseAction,
+    Accord, Behavior, Code, KeyboardEvent, Macro, MacroOptions, MediaCode, Modifiers, MouseAction,
     MouseButtons, MouseEvent, WellKnownCode,
 };
 
@@ -54,6 +54,9 @@ const KIND_MACRO: u8 = 8;
 
 const BEHAVIOR_HOLD: u8 = 0;
 const BEHAVIOR_ONCE: u8 = 1;
+const BEHAVIOR_REPEAT: u8 = 3;
+const BEHAVIOR_TAP_HOLD: u8 = 4;
+const BEHAVIOR_DOUBLE: u8 = 6;
 
 /// Key codes the firmware accepts: `a` to `f24`.
 const KEYS: std::ops::RangeInclusive<u8> = 4..=115;
@@ -93,66 +96,159 @@ fn key_code(accord: &Accord) -> Result<u8> {
 
 /// Whether an action holds modifiers alone, which older firmwares refuse.
 fn needs_pure_modifiers(action: &Macro) -> bool {
-    matches!(action, Macro::Keyboard(KeyboardEvent(_, accords)) if accords.iter().any(|a| a.code.is_none()))
+    match action {
+        Macro::Keyboard(KeyboardEvent(_, accords)) => accords.iter().any(|a| a.code.is_none()),
+        Macro::Behavior(behavior) => match behavior.as_ref() {
+            Behavior::TapHold { tap: a, hold: b, .. } | Behavior::Double { single: a, double: b, .. } => needs_pure_modifiers(a) || needs_pure_modifiers(b),
+            Behavior::Repeat { action, .. } => needs_pure_modifiers(action),
+        },
+        _ => false,
+    }
 }
 
-/// The configuration that runs `action`, keeping the timings and lamp of `current`.
-fn encode(action: &Macro, current: &Wire) -> Result<Wire> {
-    let mut wire = *current;
-    let mut behavior = BEHAVIOR_HOLD;
-    wire[1..17].fill(0);
-    wire[23..57].fill(0);
+/// Steps of the only sequence the button can hold: their count and bytes.
+type Steps = Option<(u8, Vec<u8>)>;
 
-    match action {
+/// The 8 bytes of one action. A sequence goes to `steps`.
+fn encode_action(action: &Macro, steps: &mut Steps) -> Result<[u8; 8]> {
+    let mut out = [0; 8];
+    let bytes = match action {
         Macro::Keyboard(KeyboardEvent(_, accords)) if accords.len() == 1 => {
-            let accord = &accords[0];
-            wire[1..4].copy_from_slice(&[KIND_KEYBOARD, key_code(accord)?, accord.modifiers.as_u8()]);
+            vec![KIND_KEYBOARD, key_code(&accords[0])?, accords[0].modifiers.as_u8()]
         }
-        Macro::Keyboard(KeyboardEvent(options, accords)) => {
-            let mut steps = vec![];
-            for (i, accord) in accords.iter().enumerate() {
-                match options.delay {
-                    delay if i == 0 || delay == 0 => {}
-                    delay @ 1..=255 => steps.extend([1, delay as u8]),
-                    delay => {
-                        ensure!(delay <= 60000, "the delay is limited to 60000 ms");
-                        steps.push(2);
-                        steps.extend(delay.to_le_bytes());
-                    }
-                }
-                let key = key_code(accord)?;
-                match accord.modifiers.as_u8() {
-                    0 => steps.push(key),
-                    modifiers => steps.extend([key | 0x80, modifiers]),
-                }
-            }
-            ensure!(steps.len() <= MACRO_LEN, "macro sequence is too long: {} bytes, the button holds {MACRO_LEN}", steps.len());
-            behavior = BEHAVIOR_ONCE;
-            wire[1] = KIND_MACRO;
-            wire[23] = 1;
-            wire[24] = accords.len() as u8;
-            wire[25..25 + steps.len()].copy_from_slice(&steps);
+        Macro::Keyboard(event) => {
+            let sequence = (event.1.len() as u8, encode_sequence(event)?);
+            ensure!(steps.as_ref().is_none_or(|s| *s == sequence), "the button holds a single key sequence: use one for only one of the two actions");
+            *steps = Some(sequence);
+            vec![KIND_MACRO]
         }
         Macro::Media(code) => {
-            wire[1] = KIND_MEDIA;
-            wire[2..4].copy_from_slice(&(*code as u16).to_le_bytes());
+            let [low, high] = (*code as u16).to_le_bytes();
+            vec![KIND_MEDIA, low, high]
         }
         Macro::Mouse(MouseEvent(_, Some(_))) => bail!("mouse actions with a modifier are not supported by this keyboard model"),
         Macro::Mouse(MouseEvent(MouseAction::Drag(..), None)) => bail!("drag is not supported by this keyboard model"),
         Macro::Mouse(MouseEvent(MouseAction::Click(buttons), None)) => {
             ensure!(!buttons.is_empty(), "buttons must be given for click macro");
-            wire[1..3].copy_from_slice(&[KIND_MOUSE, buttons.as_u8()]);
+            vec![KIND_MOUSE, buttons.as_u8()]
         }
         Macro::Mouse(MouseEvent(MouseAction::Wheel(delta), None)) => {
             ensure!(*delta != i8::MIN, "wheel is limited to -127..127");
-            wire[1..3].copy_from_slice(&[KIND_WHEEL, *delta as u8]);
+            vec![KIND_WHEEL, *delta as u8]
         }
         Macro::Mouse(MouseEvent(MouseAction::Move(dx, dy), None)) => {
             ensure!(*dx != i8::MIN && *dy != i8::MIN, "move is limited to -127..127");
-            wire[1..4].copy_from_slice(&[KIND_MOVE, *dx as u8, *dy as u8]);
+            vec![KIND_MOVE, *dx as u8, *dy as u8]
+        }
+        Macro::Behavior(_) => bail!("taphold, double and repeat cannot be nested"),
+    };
+    out[..bytes.len()].copy_from_slice(&bytes);
+    Ok(out)
+}
+
+fn encode_sequence(KeyboardEvent(options, accords): &KeyboardEvent) -> Result<Vec<u8>> {
+    let mut steps = vec![];
+    for (i, accord) in accords.iter().enumerate() {
+        match options.delay {
+            delay if i == 0 || delay == 0 => {}
+            delay @ 1..=255 => steps.extend([1, delay as u8]),
+            delay => {
+                ensure!(delay <= 60000, "the delay is limited to 60000 ms");
+                steps.push(2);
+                steps.extend(delay.to_le_bytes());
+            }
+        }
+        let key = key_code(accord)?;
+        match accord.modifiers.as_u8() {
+            0 => steps.push(key),
+            modifiers => steps.extend([key | 0x80, modifiers]),
         }
     }
+    ensure!(steps.len() <= MACRO_LEN, "macro sequence is too long: {} bytes, the button holds {MACRO_LEN}", steps.len());
+    Ok(steps)
+}
+
+/// Bytes 17..23 of a configuration.
+struct Timings {
+    interval: u16,
+    threshold: u16,
+    window: u16,
+    limit: u16,
+}
+
+impl Timings {
+    fn from_wire(wire: &Wire) -> Self {
+        Self {
+            interval: u16::from_le_bytes([wire[17], wire[18]]),
+            threshold: wire[19] as u16 | (wire[20] as u16 & 15) << 8,
+            window: 150 + (wire[20] >> 4) as u16 + (wire[21] as u16 & 31) * 16,
+            limit: (wire[21] >> 5) as u16 | (wire[22] as u16) << 3,
+        }
+    }
+
+    fn to_bytes(&self) -> [u8; 6] {
+        let [low, high] = self.interval.to_le_bytes();
+        let window = self.window - 150;
+        [
+            low,
+            high,
+            self.threshold as u8,
+            (self.threshold >> 8) as u8 | ((window & 15) << 4) as u8,
+            (window >> 4) as u8 | ((self.limit & 7) << 5) as u8,
+            (self.limit >> 3) as u8,
+        ]
+    }
+}
+
+/// The configuration that runs `action`, keeping the lamp, debounce and unused timings
+/// of `current`.
+fn encode(action: &Macro, current: &Wire) -> Result<Wire> {
+    let mut wire = *current;
+    let mut steps = None;
+    let mut secondary = [0; 8];
+    let (behavior, primary) = match action {
+        Macro::Behavior(behavior) => {
+            let mut timings = Timings::from_wire(current);
+            let encoded = match behavior.as_ref() {
+                Behavior::TapHold { tap, hold, threshold } => {
+                    ensure!((150..=3000).contains(threshold), "the taphold threshold must be 150 to 3000 ms");
+                    timings.threshold = *threshold;
+                    let primary = encode_action(tap, &mut steps)?;
+                    secondary = encode_action(hold, &mut steps)?;
+                    (BEHAVIOR_TAP_HOLD, primary)
+                }
+                Behavior::Double { single, double, window } => {
+                    ensure!((150..=600).contains(window), "the double press window must be 150 to 600 ms");
+                    timings.window = *window;
+                    let primary = encode_action(single, &mut steps)?;
+                    secondary = encode_action(double, &mut steps)?;
+                    (BEHAVIOR_DOUBLE, primary)
+                }
+                Behavior::Repeat { action, interval, limit } => {
+                    ensure!((60..=60000).contains(interval), "the repeat interval must be 60 to 60000 ms");
+                    ensure!(*limit <= 1000, "the repeat count is limited to 1000 (0: no limit)");
+                    timings.interval = *interval;
+                    timings.limit = *limit;
+                    (BEHAVIOR_REPEAT, encode_action(action, &mut steps)?)
+                }
+            };
+            // Only here: the bytes of a plain action stay as the button gave them.
+            wire[17..23].copy_from_slice(&timings.to_bytes());
+            encoded
+        }
+        action => {
+            let primary = encode_action(action, &mut steps)?;
+            (if steps.is_some() { BEHAVIOR_ONCE } else { BEHAVIOR_HOLD }, primary)
+        }
+    };
     wire[0] = (wire[0] & !7) | behavior;
+    wire[1..9].copy_from_slice(&primary);
+    wire[9..17].copy_from_slice(&secondary);
+    wire[23..57].fill(0);
+    if let Some((count, steps)) = steps {
+        wire[23..25].copy_from_slice(&[1, count]);
+        wire[25..25 + steps.len()].copy_from_slice(&steps);
+    }
     Ok(wire)
 }
 
@@ -164,19 +260,33 @@ fn accord(key: u8, modifiers: u8) -> Accord {
 /// The action in a configuration, if a mapping file can express it: `encode` must give
 /// the same bytes back, so anything else set from the vendor's page is never lost silently.
 fn decode(wire: &Wire) -> Option<Macro> {
-    let action = match wire[1] {
-        KIND_KEYBOARD => Macro::Keyboard(KeyboardEvent(MacroOptions::default(), vec![accord(wire[2], wire[3])])),
-        KIND_MEDIA => {
-            let usage = u16::from_le_bytes([wire[2], wire[3]]);
-            Macro::Media(MediaCode::iter().find(|c| *c as u16 == usage)?)
-        }
-        KIND_MOUSE => Macro::Mouse(MouseEvent(MouseAction::Click(MouseButtons::try_from_u8(wire[2])?), None)),
-        KIND_WHEEL => Macro::Mouse(MouseEvent(MouseAction::Wheel(wire[2] as i8), None)),
-        KIND_MOVE => Macro::Mouse(MouseEvent(MouseAction::Move(wire[2] as i8, wire[3] as i8), None)),
-        KIND_MACRO => decode_macro(wire[24], &wire[25..57])?,
+    let primary = decode_action(&wire[1..9], wire)?;
+    let timings = Timings::from_wire(wire);
+    let secondary = || decode_action(&wire[9..17], wire);
+    let behavior = |b| Macro::Behavior(Box::new(b));
+    let action = match wire[0] & 7 {
+        BEHAVIOR_HOLD | BEHAVIOR_ONCE => primary,
+        BEHAVIOR_REPEAT => behavior(Behavior::Repeat { action: primary, interval: timings.interval, limit: timings.limit }),
+        BEHAVIOR_TAP_HOLD => behavior(Behavior::TapHold { tap: primary, hold: secondary()?, threshold: timings.threshold }),
+        BEHAVIOR_DOUBLE => behavior(Behavior::Double { single: primary, double: secondary()?, window: timings.window }),
         _ => return None,
     };
     (encode(&action, wire).ok()? == *wire).then_some(action)
+}
+
+fn decode_action(bytes: &[u8], wire: &Wire) -> Option<Macro> {
+    Some(match bytes[0] {
+        KIND_KEYBOARD => Macro::Keyboard(KeyboardEvent(MacroOptions::default(), vec![accord(bytes[1], bytes[2])])),
+        KIND_MEDIA => {
+            let usage = u16::from_le_bytes([bytes[1], bytes[2]]);
+            Macro::Media(MediaCode::iter().find(|c| *c as u16 == usage)?)
+        }
+        KIND_MOUSE => Macro::Mouse(MouseEvent(MouseAction::Click(MouseButtons::try_from_u8(bytes[1])?), None)),
+        KIND_WHEEL => Macro::Mouse(MouseEvent(MouseAction::Wheel(bytes[1] as i8), None)),
+        KIND_MOVE => Macro::Mouse(MouseEvent(MouseAction::Move(bytes[1] as i8, bytes[2] as i8), None)),
+        KIND_MACRO => decode_macro(wire[24], &wire[25..57])?,
+        _ => return None,
+    })
 }
 
 fn decode_macro(count: u8, steps: &[u8]) -> Option<Macro> {
@@ -201,14 +311,10 @@ fn mapping_text(wire: &Wire) -> String {
     let raw: String = wire.iter().map(|b| format!("{b:02x}")).collect();
     let mut out = format!("# Read from a tezuo button. Raw configuration:\n# {raw}\n");
     let value = match decode(wire) {
-        // `Display` writes a click as `left`, which would be read back as an arrow key.
-        Some(Macro::Mouse(MouseEvent(MouseAction::Click(buttons), None))) => {
-            format!("\"click({})\"", itertools::Itertools::join(&mut buttons.iter(), "+"))
-        }
         Some(action) => format!("\"{action}\""),
         None if wire[1] == KIND_NONE => "~".to_string(),
         None => {
-            out += "# It uses settings a mapping file cannot express (tap/hold, repeat, chords…):\n";
+            out += "# It uses settings a mapping file cannot express (toggle, press/release, chords…):\n";
             out += "# the button below is left empty. See it on https://tezuo.com.cn/key/\n";
             "~".to_string()
         }
@@ -518,9 +624,28 @@ mod tests {
         assert_eq!(encoded("{delay(50)}a,b").unwrap()[25..29], [4, 1, 50, 5]);
     }
 
+    /// Expected bytes: the vendor page's own encoder, run on the same settings.
+    #[test]
+    fn encodes_behaviors_like_the_vendor_page() {
+        for (action, expected) in VENDOR {
+            let hex: String = encoded(action).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(&hex, expected, "{action}");
+        }
+    }
+
+    const VENDOR: &[(&str, &str)] = &[
+        ("h,i", "01080000000000000000000000000000007800f461090001020b0c000000000000000000000000000000000000000000000000000000000000504001"),
+        ("taphold(enter; cmd-c; 400)", "040128000000000000010608000000000078009061090000000000000000000000000000000000000000000000000000000000000000000000504001"),
+        ("double(click(left); h,i; 600)", "06020100000000000008000000000000007800f4211c0001020b0c000000000000000000000000000000000000000000000000000000000000504001"),
+        ("repeat(down; 60; 1000)", "03015100000000000000000000000000003c00f461097d00000000000000000000000000000000000000000000000000000000000000000000504001"),
+    ];
+
     #[test]
     fn refuses_what_the_button_cannot_do() {
-        for action in ["drag(left,1,1)", "ctrl-click", "wheel(-128)", "<200>"] {
+        for action in [
+            "drag(left,1,1)", "ctrl-click", "wheel(-128)", "<200>", "taphold(a; b; 100)", "double(a; b; 700)",
+            "repeat(a; 50)", "repeat(a; 100; 1001)", "double(a,b; c,d)",
+        ] {
             assert!(encoded(action).is_err(), "{action}");
         }
         assert!(encoded(&vec!["a"; 32].join(",")).is_ok());
@@ -529,7 +654,8 @@ mod tests {
 
     #[test]
     fn a_configuration_read_back_gives_the_same_mapping() {
-        for action in ["enter", "ctrl-shift-a", "cmd", "numpadequal", "volumeup", "click(left+right)", "wheel(-2)", "move(5,-5)", "h,e,l,l,o", "{delay(300)}cmd-c,a"] {
+        for action in ["enter", "ctrl-shift-a", "cmd", "numpadequal", "volumeup", "click(left+right)", "wheel(-2)", "move(5,-5)", "h,e,l,l,o", "{delay(300)}cmd-c,a",
+            "taphold(enter; cmd-c; 400)", "double(click(left); h,i; 600)", "double(h,i; mute; 150)", "repeat(down; 60; 1000)", "repeat(a,b; 60000)"] {
             let wire = encoded(action).unwrap();
             assert_eq!(decode(&wire), Some(action.parse().unwrap()), "{action}");
             let config: Config = serde_yaml::from_str(&mapping_text(&wire)).unwrap();
@@ -541,13 +667,12 @@ mod tests {
 
     #[test]
     fn settings_a_mapping_cannot_express_are_reported() {
-        let mut tap_hold = factory();
-        tap_hold[0] = 4;
-        tap_hold[9..11].copy_from_slice(&[KIND_KEYBOARD, 25]);
-        assert_eq!(decode(&tap_hold), None);
-        let text = mapping_text(&tap_hold);
+        let mut toggle = factory();
+        toggle[0] = 2;
+        assert_eq!(decode(&toggle), None);
+        let text = mapping_text(&toggle);
         assert!(text.contains("cannot express"), "{text}");
-        assert!(text.contains("# 0401280000"), "the raw bytes are kept: {text}");
+        assert!(text.contains("# 0201280000"), "the raw bytes are kept: {text}");
         serde_yaml::from_str::<Config>(&text).unwrap();
     }
 

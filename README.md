@@ -226,9 +226,11 @@ layers:
 * Supported: a key with modifiers, a sequence (32 bytes: about 32 plain keys, fewer with
   modifiers or a delay), media keys, mouse click, wheel and move. Not supported: drag, mouse
   actions with a modifier. A modifier alone (`cmd`) depends on the button's firmware.
-* Tap/hold, double press, repeat and chords can only be set on the
+* Long press, double press and repeat: see
+  [Button behaviors](doc/actions.md#button-behaviors-tezuo-button-only).
+* Toggle, press/release and chords can only be set on the
   [vendor's page](https://tezuo.com.cn/key/) (Chrome or a Chromium browser). An upload replaces
-  them; the timings are kept.
+  them.
 * Close the vendor's page before an upload: it polls the button, and the upload may refuse to start.
 * Plug in one button at a time. The ten-key board with the same USB ID is not supported.
 
