@@ -103,6 +103,31 @@ fn quote(text: &str) -> String {
     format!("{text:?}")
 }
 
+/// What a mapping makes its keyboard send, on one line: each button, then each knob
+/// (left turn, press, right turn). `–` is an action left unset.
+pub fn sends(mapping: &EditableConfig) -> String {
+    let action = |cell: &Option<String>| cell.clone().filter(|text| !text.is_empty()).unwrap_or_else(|| "–".to_string());
+    let layers: Vec<String> = mapping
+        .layers
+        .iter()
+        .map(|layer| {
+            let keys: Vec<String> = layer.buttons.iter().flatten().map(action).collect();
+            let mut parts = vec![];
+            if !keys.is_empty() {
+                parts.push(format!("keys {}", keys.join(" · ")));
+            }
+            for knob in &layer.knobs {
+                parts.push(format!("knob ↺ {} · press {} · ↻ {}", action(&knob.ccw), action(&knob.press), action(&knob.cw)));
+            }
+            parts.join("   ")
+        })
+        .collect();
+    if layers.len() == 1 {
+        return layers.concat();
+    }
+    layers.iter().enumerate().map(|(i, layer)| format!("layer {}: {layer}", i + 1)).collect::<Vec<_>>().join("  |  ")
+}
+
 /// Where the last opened system file is remembered, for the home page prompt.
 pub fn last_path_file(dir: &Path) -> PathBuf {
     dir.join(".system")
@@ -116,6 +141,56 @@ pub struct SudoJob {
     pub address: (u8, u8),
     /// The entry's mapping, written to a temporary file for the `upload` command.
     pub mapping_path: PathBuf,
+}
+
+/// Where the one-by-one mode stands for the entry it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Keyboards are plugged in that the mode did not ask for: wait until none is.
+    Clear,
+    /// Waiting for the entry's keyboard, the only one plugged in.
+    Plug,
+    /// Uploaded: waiting for the keyboard to be unplugged before the next entry.
+    Uploaded,
+}
+
+/// What the one-by-one mode does when it sees `plugged` keyboards at `step`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Wait,
+    /// More than one keyboard: nothing is uploaded, since any of them could be the one.
+    TooMany,
+    /// Exactly one keyboard, whatever its port or serial number: it is the entry's.
+    Upload,
+    /// The asked keyboard can be plugged in now.
+    AskPlug,
+    /// The uploaded keyboard is gone: ask for the next entry's.
+    Next,
+}
+
+fn one_by_one_act(step: Step, plugged: usize) -> Act {
+    match (step, plugged) {
+        (Step::Clear, 0) => Act::AskPlug,
+        (Step::Clear, _) => Act::Wait,
+        (Step::Plug, 0) => Act::Wait,
+        (Step::Plug, 1) => Act::Upload,
+        (Step::Plug, _) => Act::TooMany,
+        (Step::Uploaded, 0) => Act::Next,
+        (Step::Uploaded, _) => Act::Wait,
+    }
+}
+
+/// One keyboard at a time: each entry's keyboard is asked for in turn, uploaded as soon as
+/// it is the only one plugged in, then unplugged. Neither `port` nor `serial` is read or
+/// written, so identical pads (same serial number, any hub) can be told apart by hand.
+struct OneByOne {
+    index: usize,
+    step: Step,
+    /// The single keyboard seen at the last look: uploaded once seen twice in a row, so a
+    /// pad still enumerating is left alone.
+    seen: Option<(u8, u8)>,
+    uploaded: usize,
+    skipped: usize,
 }
 
 pub struct SystemPage {
@@ -136,6 +211,8 @@ pub struct SystemPage {
     /// Entries whose last upload was refused for permissions: `S` retries them with sudo.
     denied: Vec<usize>,
     sudo_request: Option<Vec<SudoJob>>,
+    /// The one-by-one mode, while it runs.
+    one: Option<OneByOne>,
 }
 
 impl SystemPage {
@@ -161,6 +238,7 @@ impl SystemPage {
             scan: false,
             denied: vec![],
             sudo_request: None,
+            one: None,
         };
         page.reload();
         // Offered again next time only if it opened: a mistyped path is not remembered.
@@ -348,6 +426,172 @@ impl SystemPage {
         self.status = if failed == 0 { Line::from(format!("✓ {text}")).green() } else { Line::from(format!("✗ {text}")).red() };
     }
 
+    /// Whether the page wants `tick` called while no key is pressed (the one-by-one mode
+    /// watches keyboards being plugged in and out).
+    pub fn wants_tick(&self) -> bool {
+        self.one.is_some()
+    }
+
+    /// Looks at the plugged keyboards again and moves the one-by-one mode on.
+    pub fn tick(&mut self) {
+        if self.one.is_none() {
+            return;
+        }
+        if self.scan {
+            match crate::list::list_devices(false) {
+                Ok(devices) => self.devices = devices.into_iter().filter(|d| !d.models.is_empty()).collect(),
+                Err(err) => {
+                    self.status = Line::from(format!("✗ USB scan failed: {err:#}")).red();
+                    return;
+                }
+            }
+        }
+        self.one_by_one_step();
+    }
+
+    fn start_one_by_one(&mut self) {
+        let Some(file) = &self.file else { return };
+        let Some(index) = self.entries.selected() else { return };
+        if index >= file.keyboards.len() {
+            return;
+        }
+        self.results = vec![None; file.keyboards.len()];
+        self.denied.clear();
+        let step = if self.devices.is_empty() { Step::Plug } else { Step::Clear };
+        self.one = Some(OneByOne { index, step, seen: None, uploaded: 0, skipped: 0 });
+        self.one_by_one_status(None);
+    }
+
+    fn stop_one_by_one(&mut self, finished: bool) {
+        let Some(one) = self.one.take() else { return };
+        let text = format!("{} uploaded, {} skipped.", one.uploaded, one.skipped);
+        self.status = if finished {
+            Line::from(format!("✓ One by one finished: {text}")).green()
+        } else {
+            Line::from(format!("One by one stopped: {text}"))
+        };
+    }
+
+    /// The next entry, or the end of the mode after the last one.
+    fn one_by_one_next(&mut self) {
+        let count = self.file.as_ref().map_or(0, |f| f.keyboards.len());
+        let plugged = self.devices.len();
+        let Some(one) = &mut self.one else { return };
+        one.index += 1;
+        one.seen = None;
+        one.step = if plugged == 0 { Step::Plug } else { Step::Clear };
+        let index = one.index;
+        if index >= count {
+            self.stop_one_by_one(true);
+            return;
+        }
+        self.entries.select(Some(index));
+        self.one_by_one_status(None);
+    }
+
+    fn one_by_one_step(&mut self) {
+        let Some(one) = &self.one else { return };
+        let (index, step, seen) = (one.index, one.step, one.seen);
+        match one_by_one_act(step, self.devices.len()) {
+            Act::Wait | Act::TooMany => {
+                if let Some(one) = &mut self.one {
+                    one.seen = None;
+                }
+                self.one_by_one_status(None);
+            }
+            Act::AskPlug => {
+                if let Some(one) = &mut self.one {
+                    one.step = Step::Plug;
+                }
+                self.one_by_one_status(None);
+            }
+            Act::Next => self.one_by_one_next(),
+            Act::Upload => {
+                let device = self.devices[0].clone();
+                let address = (device.bus, device.address);
+                if seen != Some(address) {
+                    if let Some(one) = &mut self.one {
+                        one.seen = Some(address);
+                    }
+                    self.one_by_one_status(Some(Line::from("Keyboard seen, uploading…")));
+                    return;
+                }
+                let Some(file) = &self.file else { return };
+                let entry = &file.keyboards[index];
+                let at = format!("{}:{}", device.bus, device.address);
+                let result = match self.one_by_one_refusal(entry, &device) {
+                    Some(reason) => Err(format!("not uploaded: {reason}")),
+                    None => match upload_mapping(&self.devel, &self.dir, &device, &entry.mapping) {
+                        Ok(Uploaded { model, recorded: Ok(()) }) => Ok(format!("uploaded to the {model} at {at}")),
+                        Ok(Uploaded { model, recorded: Err(err) }) => Ok(format!("uploaded to the {model} at {at}, not recorded: {err:#}")),
+                        Err(err) => Err(format!("upload to {at} failed: {err:#}")),
+                    },
+                };
+                let ok = result.is_ok();
+                self.results[index] = Some(result);
+                if let Some(one) = &mut self.one {
+                    one.seen = None;
+                    if ok {
+                        one.uploaded += 1;
+                        one.step = Step::Uploaded;
+                    } else {
+                        // Unplugging and plugging it again tries this entry again.
+                        one.step = Step::Clear;
+                    }
+                }
+                self.one_by_one_status(None);
+            }
+        }
+    }
+
+    /// Why `entry` cannot go to the single plugged keyboard. Unlike `refusal`, who claims
+    /// the keyboard in the file does not matter here.
+    fn one_by_one_refusal(&self, entry: &SystemEntry, device: &ListedDevice) -> Option<String> {
+        if let Some(model) = &entry.mapping.model
+            && !device.models.iter().any(|m| &m.model == model)
+        {
+            let plugged = device.models.first().map_or("unknown", |m| m.model.as_str());
+            return Some(format!("the mapping is for {model}, the keyboard is a {plugged}"));
+        }
+        entry.mapping.first_invalid()
+    }
+
+    /// What to do now, in the status line. `over` replaces the usual sentence.
+    fn one_by_one_status(&mut self, over: Option<Line<'static>>) {
+        let Some(one) = &self.one else { return };
+        let Some(file) = &self.file else { return };
+        let Some(entry) = file.keyboards.get(one.index) else { return };
+        let name = entry.name.as_str();
+        let plugged = self.devices.len();
+        let position = format!("One by one, {}/{}: ", one.index + 1, file.keyboards.len());
+        if let Some(over) = over {
+            let mut spans = vec![Span::raw(position)];
+            spans.extend(over.spans);
+            self.status = Line::from(spans);
+            return;
+        }
+        let failed = matches!(&self.results[one.index], Some(Err(_)));
+        self.status = match one.step {
+            Step::Clear if failed => Line::from(format!("{position}✗ {name} was not uploaded. Unplug the keyboard and plug it in again to retry, or s to skip.")).red(),
+            Step::Clear => Line::from(format!("{position}{plugged} keyboard(s) plugged in. Unplug them all, then plug in {name}'s.")).yellow(),
+            Step::Plug if plugged > 1 => Line::from(format!("{position}{plugged} keyboards plugged in. Leave only {name}'s.")).yellow(),
+            Step::Plug => Line::from(format!("{position}plug in {name}'s keyboard, alone. It is uploaded as soon as it is seen.")),
+            Step::Uploaded => match file.keyboards.get(one.index + 1) {
+                Some(next) => Line::from(format!("{position}✓ {name} is uploaded. Unplug it; next is {}.", next.name)).green(),
+                None => Line::from(format!("{position}✓ {name} is uploaded. Unplug it to finish.")).green(),
+            },
+        };
+    }
+
+    fn skip_one_by_one(&mut self) {
+        let Some(one) = &mut self.one else { return };
+        // A keyboard already uploaded is not a skip: only the wait for its unplugging ends.
+        if one.step != Step::Uploaded {
+            one.skipped += 1;
+        }
+        self.one_by_one_next();
+    }
+
     fn start_assign(&mut self) {
         let Some(index) = self.entries.selected() else { return };
         let Some(file) = &self.file else { return };
@@ -402,7 +646,16 @@ impl SystemPage {
             }
             return Outcome::Stay;
         }
+        if self.one.is_some() {
+            match key.code {
+                KeyCode::Char('s') => self.skip_one_by_one(),
+                KeyCode::Esc | KeyCode::Char('q') => self.stop_one_by_one(false),
+                _ => {}
+            }
+            return Outcome::Stay;
+        }
         match key.code {
+            KeyCode::Char('o') => self.start_one_by_one(),
             KeyCode::Esc | KeyCode::Char('q') => return Outcome::Back,
             KeyCode::Up | KeyCode::Char('k') => self.entries.select_previous(),
             KeyCode::Down | KeyCode::Char('j') => self.entries.select_next(),
@@ -440,7 +693,11 @@ impl SystemPage {
                         Span::raw(entry.name.clone()).bold(),
                         Span::raw(format!("  {} · {model}", entry.place())).dark_gray(),
                     ]);
+                    let asked = self.one.as_ref().filter(|one| one.index == i).map(|one| one.step);
                     let mut second = match self.device_for(file, i) {
+                        _ if asked == Some(Step::Plug) => vec![Span::raw("  ➜ plug this keyboard in, alone").fg(ACCENT)],
+                        _ if asked == Some(Step::Clear) => vec![Span::raw("  ➜ unplug every keyboard first").fg(ACCENT)],
+                        _ if asked == Some(Step::Uploaded) => vec![Span::raw("  ➜ unplug it").fg(ACCENT)],
                         Some(device) => vec![
                             Span::raw(format!("  ● plugged at {}:{} · ", device.bus, device.address)).green(),
                             self.on_pad(entry, device),
@@ -448,16 +705,13 @@ impl SystemPage {
                         None if entry.port.is_none() && entry.serial.is_none() => vec![Span::raw("  ○ no keyboard assigned: a to pick one").dark_gray()],
                         None => vec![Span::raw("  ○ not plugged in").dark_gray()],
                     };
-                    let mut lines = vec![first];
+                    let mut lines = vec![first, Line::from(std::mem::take(&mut second))];
+                    lines.push(Line::from(format!("    sends  {}", sends(&entry.mapping))));
                     if let Some(result) = &self.results[i] {
-                        let line = match result {
+                        lines.push(Line::from(match result {
                             Ok(text) => Span::raw(format!("  ✓ {text}")).green(),
                             Err(text) => Span::raw(format!("  ✗ {text}")).red(),
-                        };
-                        lines.push(Line::from(std::mem::take(&mut second)));
-                        lines.push(Line::from(line));
-                    } else {
-                        lines.push(Line::from(second));
+                        }));
                     }
                     ListItem::new(Text::from(lines))
                 })
@@ -500,8 +754,10 @@ impl SystemPage {
         frame.render_widget(Paragraph::new(self.status.clone()).wrap(Wrap { trim: false }), status);
         let mut keys: Vec<(&str, &str)> = if picking {
             vec![("↑↓", "keyboard"), ("Enter", "assign"), ("Esc", "cancel")]
+        } else if self.one.is_some() {
+            vec![("s", "skip this keyboard"), ("Esc", "stop")]
         } else {
-            vec![("↑↓", "select"), ("u", "upload all"), ("a", "assign a keyboard"), ("l", "rescan + reload"), ("Esc", "back")]
+            vec![("↑↓", "select"), ("u", "upload all"), ("o", "one by one"), ("a", "assign a keyboard"), ("l", "rescan + reload"), ("Esc", "back")]
         };
         if !picking && !self.denied.is_empty() {
             keys.insert(2, ("S", "retry with sudo"));
@@ -747,5 +1003,158 @@ keyboards:
         for entry in &file.keyboards {
             entry.mapping.validate().unwrap_or_else(|e| panic!("{}: {e:#}", entry.name));
         }
+    }
+
+    #[test]
+    fn one_by_one_uploads_only_a_keyboard_that_is_alone() {
+        // Red if two plugged keyboards were enough to upload (either could be the one
+        // asked for), or if the mode moved on while the uploaded keyboard is still plugged.
+        assert_eq!(one_by_one_act(Step::Plug, 0), Act::Wait);
+        assert_eq!(one_by_one_act(Step::Plug, 1), Act::Upload);
+        assert_eq!(one_by_one_act(Step::Plug, 2), Act::TooMany);
+        assert_eq!(one_by_one_act(Step::Clear, 1), Act::Wait);
+        assert_eq!(one_by_one_act(Step::Clear, 0), Act::AskPlug);
+        assert_eq!(one_by_one_act(Step::Uploaded, 1), Act::Wait);
+        assert_eq!(one_by_one_act(Step::Uploaded, 0), Act::Next);
+    }
+
+    #[test]
+    fn one_by_one_gives_the_asked_entry_to_the_keyboard_plugged_in_whatever_its_port() {
+        // Red if the mode still matched entries by port: 1-9.9 is no entry's port, so
+        // nothing would be tried. Red too if it uploaded at first sight (a pad that is
+        // still enumerating), or wrote the port into the file.
+        let (mut page, dir) = setup("one-any-port", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        assert!(page.wants_tick());
+        let text = screen(&mut page);
+        assert!(text.contains("One by one, 1/3: plug in Player 1's keyboard"), "{text}");
+        assert!(text.contains("plug this keyboard in, alone"), "{text}");
+
+        page.devices = vec![pad(250, "1-9.9")];
+        page.tick();
+        assert!(page.results[0].is_none(), "uploaded at first sight");
+        assert!(screen(&mut page).contains("Keyboard seen"));
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("upload to 1:250 failed"), "{text}");
+        assert!(text.contains("Player 1 was not uploaded"), "{text}");
+        assert_eq!(std::fs::read_to_string(dir.join("system.yaml")).unwrap(), SYSTEM);
+
+        // Still plugged in: not tried again until it is unplugged and plugged back.
+        page.results[0] = None;
+        page.tick();
+        page.tick();
+        assert!(page.results[0].is_none(), "tried again without a replug");
+        page.devices = vec![];
+        page.tick();
+        page.devices = vec![pad(251, "1-9.9")];
+        page.tick();
+        page.tick();
+        assert!(screen(&mut page).contains("upload to 1:251 failed"));
+    }
+
+    #[test]
+    fn one_by_one_uploads_nothing_while_several_keyboards_are_plugged_in() {
+        // Red if the first of several keyboards were taken for the asked one.
+        let (mut page, _) = setup("one-many", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.devices = vec![pad(250, "1-1.2"), pad(251, "1-1.4")];
+        page.tick();
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("2 keyboards plugged in. Leave only Player 1's."), "{text}");
+        assert!(page.results.iter().all(Option::is_none), "{text}");
+    }
+
+    #[test]
+    fn one_by_one_started_with_keyboards_plugged_in_waits_for_them_to_leave() {
+        // Red if a keyboard that was already there were taken for the first entry's:
+        // nobody plugged it in for that entry.
+        let (mut page, _) = setup("one-clear", vec![pad(250, "1-1.2")]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.tick();
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("Unplug them all, then plug in Player 1's."), "{text}");
+        assert!(page.results.iter().all(Option::is_none), "{text}");
+        page.devices = vec![];
+        page.tick();
+        assert!(screen(&mut page).contains("plug in Player 1's keyboard"));
+    }
+
+    #[test]
+    fn one_by_one_starts_at_the_selected_entry_skips_on_s_and_ends_after_the_last() {
+        // Red if it always started at the first entry, if `s` did not move on, or if the
+        // mode kept asking past the last entry.
+        let (mut page, dir) = setup("one-skip", vec![]);
+        page.handle_key(key(KeyCode::Down));
+        page.handle_key(key(KeyCode::Char('o')));
+        assert!(screen(&mut page).contains("One by one, 2/3: plug in Player 2's keyboard"));
+        page.handle_key(key(KeyCode::Char('s')));
+        assert!(screen(&mut page).contains("One by one, 3/3: plug in Player 3's keyboard"));
+        page.handle_key(key(KeyCode::Char('s')));
+        assert!(!page.wants_tick());
+        let text = screen(&mut page);
+        assert!(text.contains("One by one finished: 0 uploaded, 2 skipped."), "{text}");
+        assert_eq!(std::fs::read_to_string(dir.join("system.yaml")).unwrap(), SYSTEM);
+    }
+
+    #[test]
+    fn one_by_one_asks_for_the_next_entry_once_the_uploaded_keyboard_is_unplugged() {
+        // Red if the next entry were asked for while the uploaded keyboard is still
+        // plugged in: it would receive the next player's keys too.
+        let (mut page, _) = setup("one-next", vec![pad(250, "1-9.9")]);
+        page.one = Some(OneByOne { index: 0, step: Step::Uploaded, seen: None, uploaded: 1, skipped: 0 });
+        page.tick();
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("Player 1 is uploaded. Unplug it; next is Player 2."), "{text}");
+        assert!(page.results.iter().all(Option::is_none), "{text}");
+        page.devices = vec![];
+        page.tick();
+        assert!(screen(&mut page).contains("One by one, 2/3: plug in Player 2's keyboard"));
+    }
+
+    #[test]
+    fn one_by_one_refuses_a_keyboard_of_another_model_than_the_mapping_names() {
+        // Red if the mode skipped the model check that "upload all" does.
+        let mut mono = pad(250, "1-9.9");
+        mono.models[0].model = "ch57x-3".into();
+        let (mut page, _) = setup("one-model", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        page.devices = vec![mono];
+        page.tick();
+        page.tick();
+        let text = screen(&mut page);
+        assert!(text.contains("the mapping is for ch57x-2, the keyboard is a ch57x-3"), "{text}");
+    }
+
+    #[test]
+    fn one_by_one_stops_on_esc_and_stays_on_the_page() {
+        // Red if Esc left the System page while the mode runs.
+        let (mut page, _) = setup("one-esc", vec![]);
+        page.handle_key(key(KeyCode::Char('o')));
+        assert!(matches!(page.handle_key(key(KeyCode::Esc)), Outcome::Stay));
+        assert!(!page.wants_tick());
+        assert!(screen(&mut page).contains("One by one stopped"));
+    }
+
+    #[test]
+    fn each_entry_shows_what_its_mapping_sends() {
+        // Red if the line showed another entry's mapping, or dropped the knob: the page
+        // is where one checks which keys a player's keyboard gets before uploading.
+        let (mut page, _) = setup("sends", vec![]);
+        let text = screen(&mut page);
+        let lines: Vec<&str> = text.lines().collect();
+        let p2 = lines.iter().position(|l| l.contains("Player 2")).unwrap();
+        assert!(lines[p2 + 2].contains("sends  keys h · i · f13   knob ↺ g · press f14 · ↻ f"), "{text}");
+        page.handle_key(key(KeyCode::Char('o')));
+        assert!(line_with(&screen(&mut page), "keys d · e · f13").contains("knob ↺ c"));
+    }
+
+    #[test]
+    fn sends_numbers_the_layers_and_marks_unset_actions() {
+        let mapping = EditableConfig::parse("rows: 1\ncolumns: 2\nknobs: 0\nlayers:\n  - buttons: [[\"a\", null]]\n  - buttons: [[\"b\", \"c\"]]\n").unwrap();
+        assert_eq!(sends(&mapping), "layer 1: keys a · –  |  layer 2: keys b · c");
     }
 }

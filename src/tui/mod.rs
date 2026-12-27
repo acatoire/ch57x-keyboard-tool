@@ -202,6 +202,13 @@ impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while !self.quit {
             terminal.draw(|frame| self.draw(frame))?;
+            // A page that watches the USB ports is woken without a key press.
+            if matches!(&self.page, Page::System(page) if page.wants_tick()) && !event::poll(std::time::Duration::from_millis(800))? {
+                if let Page::System(page) = &mut self.page {
+                    page.tick();
+                }
+                continue;
+            }
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     self.handle_key(key);

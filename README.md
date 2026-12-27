@@ -170,7 +170,13 @@ A terminal interface over the other commands, for macOS, Linux and Windows:
   (one failure does not stop the others), and plugged keyboards the file does not
   describe are listed apart and never uploaded. `a` gives the selected keyboard the
   port of a plugged, unclaimed pad and saves the file (its leading comments are kept).
-  To tell two identical pads apart, unplug one and press `l`. The last file opened is
+  To tell two identical pads apart, unplug one and press `l`. Each keyboard's line shows
+  what its mapping sends (`sends  keys d · e · numpad1   knob ↺ c · press enter · ↻ b`).
+  `o` programs the keyboards **one by one**, from the selected one down: the page asks for
+  a keyboard, uploads to it as soon as it is the only one plugged in, waits until it is
+  unplugged, then asks for the next (`s` skips a keyboard, `Esc` stops). This mode reads
+  neither `port` nor `serial` and writes nothing to the file, so it works from any
+  computer or hub, and for pads that report the same serial number. The last file opened is
   remembered in `--dir/.system`.
 * `r` on the home page restarts the interface, picking up a freshly built binary.
 

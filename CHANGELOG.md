@@ -17,6 +17,9 @@
   stored as the keys that type them, and cells show what they type
 - `tui`: system page: one file for several keyboards (name, port or serial, mapping),
   every plugged one uploaded at once, unclaimed pads assigned from the page
+- `tui`: system page: `o` programs the keyboards one by one (plug one in, it is uploaded,
+  unplug it, next), whatever their port or serial number; each keyboard's line shows what
+  its mapping sends
 
 - Add `list` command: connected keyboards with their model, `--address`, port path,
   serial number and HID interfaces (`--json`, `--all`)
