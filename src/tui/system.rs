@@ -474,13 +474,18 @@ impl SystemPage {
         if commands.is_empty() {
             return Ok(format!("{text}, no LED to set on this model"));
         }
-        let before = (device.bus, device.address);
-        // Not in unit tests, which have no USB bus to look at.
-        let address = if self.scan { address_after_upload(device.port_path.as_deref(), before) } else { before };
-        match self.send_leds(address, &model, &commands) {
-            Ok(()) => Ok(format!("{text}, LED {setting}")),
-            Err(err) => Err(format!("{text}, but its LED is not set ({err})")),
+        // A ch57x-1 restarts after the upload and after each LED command: it is found again
+        // by its port before every command. Not in unit tests, which have no USB bus.
+        let mut address = (device.bus, device.address);
+        for args in &commands {
+            if self.scan {
+                address = address_after_upload(device.port_path.as_deref(), address);
+            }
+            if let Err(err) = self.send_leds(address, &model, std::slice::from_ref(args)) {
+                return Err(format!("{text}, but its LED is not set ({err})"));
+            }
         }
+        Ok(format!("{text}, LED {setting}"))
     }
 
     /// Why this entry cannot be uploaded to `device`, if it cannot.
@@ -803,19 +808,27 @@ impl SystemPage {
             }
             return;
         };
-        let Some(led) = self.one.as_mut().and_then(|one| one.led.take()) else { return };
+        // One command per return of the keyboard: a ch57x-1 restarts after each of them.
+        let Some(mut led) = self.one.as_mut().and_then(|one| one.led.take()) else { return };
         let moved = if address == led.before { "same address".to_string() } else { format!("was {}:{}", led.before.0, led.before.1) };
         self.one_by_one_progress(format!("✓ keyboard list refreshed: back at {}:{} ({moved})", address.0, address.1));
-        let sent: Vec<String> = led.commands.iter().map(|args| format!("led {}", args.join(" "))).collect();
-        match self.send_leds(address, &led.model, &led.commands) {
-            Ok(()) => {
-                self.one_by_one_progress(format!("✓ LED {} sent ({})", led.setting, sent.join(" · ")));
-                self.one_by_one_done(Ok(format!("{}, LED {}", led.text, led.setting)));
-            }
-            Err(err) => {
-                self.one_by_one_progress(format!("✗ LED {} not sent", led.setting));
-                self.one_by_one_done(Err(format!("{}, but its LED is not set ({err})", led.text)));
-            }
+        let args = led.commands.remove(0);
+        let sent = format!("led {}", args.join(" "));
+        if let Err(err) = self.send_leds(address, &led.model, std::slice::from_ref(&args)) {
+            self.one_by_one_progress(format!("✗ {sent} not sent"));
+            self.one_by_one_done(Err(format!("{}, but its LED is not set ({err})", led.text)));
+            return;
+        }
+        self.one_by_one_progress(format!("✓ {sent} sent at {}:{}", address.0, address.1));
+        if led.commands.is_empty() {
+            self.one_by_one_done(Ok(format!("{}, LED {}", led.text, led.setting)));
+            return;
+        }
+        led.before = address;
+        led.looks = 0;
+        if let Some(one) = &mut self.one {
+            one.progress.push("… looking at the USB ports until the keyboard is back (it may restart)".to_string());
+            one.led = Some(led);
         }
     }
 
@@ -1682,7 +1695,7 @@ keyboards:
         let text = screen(&mut page);
         assert!(text.contains("keyboard list refreshed: back at 1:250 (was 1:249)"), "{text}");
         assert!(text.contains("but its LED is not set (led 3 at 1:250"), "{text}");
-        assert!(text.contains("✗ LED off not sent"), "{text}");
+        assert!(text.contains("✗ led 3 not sent"), "{text}");
     }
 
     #[test]

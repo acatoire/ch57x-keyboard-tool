@@ -67,12 +67,16 @@ fn run_with_sudo(terminal: &mut DefaultTerminal, jobs: Vec<system::SudoJob>) -> 
         if outcome.is_ok() {
             println!("  ✓ keys sent");
         }
-        if outcome.is_ok() && job.led.is_some() {
-            // A pad that restarts after the upload is at another address by now.
-            println!("  looking at the USB ports until the keyboard is back (it may restart)…");
-            let now = system::address_after_upload(job.port.as_deref(), job.address);
-            println!("  ✓ keyboard list refreshed: at {}:{} (was {address})", now.0, now.1);
-            for (args, what) in job.led_commands(now) {
+        if outcome.is_ok() {
+            // A ch57x-1 restarts after the upload and after each LED command: it is found
+            // again by its port before every command.
+            let mut now = job.address;
+            for index in 0..job.led_commands(now).len() {
+                println!("  looking at the USB ports until the keyboard is back (it may restart)…");
+                let before = now;
+                now = system::address_after_upload(job.port.as_deref(), before);
+                println!("  ✓ keyboard list refreshed: at {}:{} (was {}:{})", now.0, now.1, before.0, before.1);
+                let (args, what) = job.led_commands(now).swap_remove(index);
                 println!("  sending led {}…", args[args.iter().position(|a| a == "led").map_or(0, |i| i + 1)..].join(" "));
                 outcome = sudo(&args, &what);
                 if outcome.is_err() {
