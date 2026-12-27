@@ -69,7 +69,8 @@ type Wire = [u8; CONFIG_LEN];
 // 1..9    primary action, 9..17 secondary action: kind, then 7 bytes
 // 17..23  repeat, hold and double-click timings
 // 23, 24  macro format, number of steps; 25..57 macro steps
-// 57..60  lamp
+// 57..60  lamp, always off: the LED of this board is wired to the switch. "Always on" was
+//         refused (COMMIT, code 2), and the vendor's page disables the other modes too
 
 /// The only button of a rendered config, or why it does not fit this model.
 fn single_button(layers: &[FlatLayer]) -> Result<&Macro> {
