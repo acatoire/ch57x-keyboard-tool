@@ -34,6 +34,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # GitHub can run out of macOS machines and fail the job after 15 minutes without running it.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 20
     defaults:
       run:
