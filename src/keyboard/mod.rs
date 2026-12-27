@@ -393,6 +393,8 @@ pub enum Behavior {
     Double { single: Macro, double: Macro, window: u16 },
     /// The action again and again while held, `limit` times at most (0: no limit).
     Repeat { action: Macro, interval: u16, limit: u16 },
+    /// A key pressed and released at once, instead of held as long as the button is.
+    Once { key: Macro },
 }
 
 impl Behavior {
@@ -409,6 +411,7 @@ impl Display for Behavior {
             Self::Double { single, double, window } => write!(f, "double({single}; {double}; {window})"),
             Self::Repeat { action, interval, limit: 0 } => write!(f, "repeat({action}; {interval})"),
             Self::Repeat { action, interval, limit } => write!(f, "repeat({action}; {interval}; {limit})"),
+            Self::Once { key } => write!(f, "once({key})"),
         }
     }
 }
@@ -486,7 +489,7 @@ mod tests {
             Box::new(k8850_4x4::Keyboard8850_4x4::new()),
         ];
         for driver in drivers {
-            for action in ["taphold(a; b)", "double(a; b)", "repeat(a)"] {
+            for action in ["taphold(a; b)", "double(a; b)", "repeat(a)", "once(a)"] {
                 let err = driver.bind_key(0, Key::Button(0), &action.parse().unwrap(), &mut Vec::new()).unwrap_err();
                 assert!(err.to_string().contains("not supported"), "{err}");
             }

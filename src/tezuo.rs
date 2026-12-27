@@ -100,7 +100,7 @@ fn needs_pure_modifiers(action: &Macro) -> bool {
         Macro::Keyboard(KeyboardEvent(_, accords)) => accords.iter().any(|a| a.code.is_none()),
         Macro::Behavior(behavior) => match behavior.as_ref() {
             Behavior::TapHold { tap: a, hold: b, .. } | Behavior::Double { single: a, double: b, .. } => needs_pure_modifiers(a) || needs_pure_modifiers(b),
-            Behavior::Repeat { action, .. } => needs_pure_modifiers(action),
+            Behavior::Repeat { action, .. } | Behavior::Once { key: action } => needs_pure_modifiers(action),
         },
         _ => false,
     }
@@ -116,12 +116,7 @@ fn encode_action(action: &Macro, steps: &mut Steps) -> Result<[u8; 8]> {
         Macro::Keyboard(KeyboardEvent(_, accords)) if accords.len() == 1 => {
             vec![KIND_KEYBOARD, key_code(&accords[0])?, accords[0].modifiers.as_u8()]
         }
-        Macro::Keyboard(event) => {
-            let sequence = (event.1.len() as u8, encode_sequence(event)?);
-            ensure!(steps.as_ref().is_none_or(|s| *s == sequence), "the button holds a single key sequence: use one for only one of the two actions");
-            *steps = Some(sequence);
-            vec![KIND_MACRO]
-        }
+        Macro::Keyboard(event) => encode_macro(event, steps)?,
         Macro::Media(code) => {
             let [low, high] = (*code as u16).to_le_bytes();
             vec![KIND_MEDIA, low, high]
@@ -140,10 +135,25 @@ fn encode_action(action: &Macro, steps: &mut Steps) -> Result<[u8; 8]> {
             ensure!(*dx != i8::MIN && *dy != i8::MIN, "move is limited to -127..127");
             vec![KIND_MOVE, *dx as u8, *dy as u8]
         }
-        Macro::Behavior(_) => bail!("taphold, double and repeat cannot be nested"),
+        Macro::Behavior(behavior) => match behavior.as_ref() {
+            // The firmware holds a key as long as the button, but plays a sequence once.
+            Behavior::Once { key: Macro::Keyboard(event) } => {
+                ensure!(event.1.len() == 1, "once takes a single key: a sequence is already sent once");
+                encode_macro(event, steps)?
+            }
+            _ => bail!("taphold, double and repeat cannot be nested"),
+        },
     };
     out[..bytes.len()].copy_from_slice(&bytes);
     Ok(out)
+}
+
+/// Puts keys in the sequence, and gives the action that plays it.
+fn encode_macro(event: &KeyboardEvent, steps: &mut Steps) -> Result<Vec<u8>> {
+    let sequence = (event.1.len() as u8, encode_sequence(event)?);
+    ensure!(steps.as_ref().is_none_or(|s| *s == sequence), "the button holds a single key sequence (once(…) is one): use one for only one of the two actions");
+    *steps = Some(sequence);
+    Ok(vec![KIND_MACRO])
 }
 
 fn encode_sequence(KeyboardEvent(options, accords): &KeyboardEvent) -> Result<Vec<u8>> {
@@ -239,6 +249,7 @@ fn encode(action: &Macro, current: &Wire) -> Result<Wire> {
                     timings.limit = *limit;
                     (BEHAVIOR_REPEAT, encode_action(action, &mut steps)?)
                 }
+                Behavior::Once { .. } => (BEHAVIOR_ONCE, encode_action(action, &mut steps)?),
             }
         }
         action => {
@@ -312,7 +323,9 @@ fn decode_macro(count: u8, steps: &[u8]) -> Option<Macro> {
         }
         accords.push(if token & 0x80 != 0 { accord(token & 0x7f, bytes.next()?) } else { accord(token, 0) });
     }
-    Some(Macro::Keyboard(KeyboardEvent(MacroOptions { delay }, accords)))
+    let single = accords.len() == 1;
+    let keys = Macro::Keyboard(KeyboardEvent(MacroOptions { delay }, accords));
+    Some(if single { Macro::Behavior(Box::new(Behavior::Once { key: keys })) } else { keys })
 }
 
 /// A mapping file for this configuration, with its raw bytes in a comment.
@@ -633,6 +646,15 @@ mod tests {
         assert_eq!(encoded("{delay(50)}a,b").unwrap()[25..29], [4, 1, 50, 5]);
     }
 
+    #[test]
+    fn once_is_a_sequence_of_one_key() {
+        let wire = encoded("taphold(enter; once(backspace); 500)").unwrap();
+        assert_eq!(wire[..3], [BEHAVIOR_TAP_HOLD, KIND_KEYBOARD, 0x28]);
+        assert_eq!(wire[9..12], [KIND_MACRO, 0, 0]);
+        assert_eq!(wire[23..27], [1, 1, 0x2a, 0]);
+        assert_eq!(encoded("once(a)").unwrap()[..2], [BEHAVIOR_ONCE, KIND_MACRO]);
+    }
+
     /// Expected bytes: the vendor page's own encoder, run on the same settings.
     #[test]
     fn encodes_behaviors_like_the_vendor_page() {
@@ -653,7 +675,7 @@ mod tests {
     fn refuses_what_the_button_cannot_do() {
         for action in [
             "drag(left,1,1)", "ctrl-click", "wheel(-128)", "<200>", "taphold(a; b; 100)", "double(a; b; 700)",
-            "repeat(a; 50)", "repeat(a; 100; 1001)", "double(a,b; c,d)",
+            "repeat(a; 50)", "repeat(a; 100; 1001)", "double(a,b; c,d)", "once(a,b)", "taphold(once(a); once(b))",
         ] {
             assert!(encoded(action).is_err(), "{action}");
         }
@@ -664,7 +686,8 @@ mod tests {
     #[test]
     fn a_configuration_read_back_gives_the_same_mapping() {
         for action in ["enter", "ctrl-shift-a", "cmd", "numpadequal", "volumeup", "click(left+right)", "wheel(-2)", "move(5,-5)", "h,e,l,l,o", "{delay(300)}cmd-c,a",
-            "taphold(enter; cmd-c; 400)", "double(click(left); h,i; 600)", "double(h,i; mute; 150)", "repeat(down; 60; 1000)", "repeat(a,b; 60000)"] {
+            "taphold(enter; cmd-c; 400)", "double(click(left); h,i; 600)", "double(h,i; mute; 150)", "repeat(down; 60; 1000)", "repeat(a,b; 60000)",
+            "once(cmd-c)", "taphold(enter; once(backspace); 500)"] {
             let wire = encoded(action).unwrap();
             assert_eq!(decode(&wire), Some(action.parse().unwrap()), "{action}");
             let config: Config = serde_yaml::from_str(&mapping_text(&wire)).unwrap();

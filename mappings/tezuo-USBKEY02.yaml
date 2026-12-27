@@ -5,5 +5,5 @@ columns: 1
 knobs: 0
 layers:
   - buttons:
-      - ["taphold(enter; backspace; 500)"]
+      - ["taphold(enter; once(backspace); 500)"]
     knobs: []
